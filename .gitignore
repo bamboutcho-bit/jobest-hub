@@ -51,11 +51,12 @@ uploads/
 
 
 # -----------------------------------------------------------------------------
-# Markdown Documentation (ignore all .md files except main README.md)
+# Markdown Documentation (ignore all .md files except README.md and README.fr.md)
 # -----------------------------------------------------------------------------
 *.md
 **/*.md
 !/README.md
+!/README.fr.md
 
 # -----------------------------------------------------------------------------
 # Python Bytecode & Runtime Caches

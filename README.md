@@ -1,5 +1,7 @@
 # 🚀 JoBestHub: Autonomous AI Job Search & Freelance Acquisition Platform
 
+*🇫🇷 [Guide en français](README.fr.md)*
+
 An enterprise-grade, autonomous 24/7 job discovery, AI evaluation, client acquisition, and auto-apply platform. Built with a modern Python architecture, **AutoHunt** enables every registered user to manage their own candidate profile and CV directly in the web dashboard, generates company-dedicated motivation letters in Microsoft Word (`.docx`) format, and dispatches job applications with dual document attachments.
 
 ---
