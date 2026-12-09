@@ -50,6 +50,9 @@ def get_user_effective_settings(user_id: Optional[int] = None) -> dict[str, Any]
         # Portals & Cookies
         "auto_apply_linkedin_enabled": settings.auto_apply_linkedin_enabled,
         "auto_apply_indeed_enabled": settings.auto_apply_indeed_enabled,
+        # Filling in application forms on company websites (Greenhouse, Lever, Workday...): each person opts in.
+        # Their choice is stored as AUTO_APPLY_WEB_ENABLED in custom_env; the server's switch is the ceiling.
+        "auto_apply_web_enabled": False,
         "linkedin_cookie": settings.linkedin_cookie,
         "indeed_cookie": settings.indeed_cookie,
 
@@ -79,8 +82,12 @@ def get_user_effective_settings(user_id: Optional[int] = None) -> dict[str, Any]
                         user_setting = session.scalar(select(UserSetting).where(UserSetting.user_id == admin.id))
                 except Exception:
                     pass
-            if not user_setting and (user_id is None or is_admin):
+            if not user_setting and user_id is None:
+                # Global runs only: never hand one person another person's email account
                 user_setting = session.scalar(select(UserSetting).order_by(UserSetting.updated_at.desc()).limit(1))
+            if user_id and (user_setting is None or user_setting.user_id != user_id or not user_setting.auto_apply_mode):
+                # A person who hasn't chosen yet gets drafts, whatever the installation allows
+                effective["auto_apply_mode"] = "draft"
 
             if user_setting:
                 if user_setting.sender_email and (user_setting.smtp_password or user_setting.sender_email == settings.sender_email):

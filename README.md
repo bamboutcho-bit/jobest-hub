@@ -281,14 +281,15 @@ You only need **Python 3.10+** ([download](https://www.python.org/downloads/); o
 2. Start it:
    - **Windows:** double-click `start.bat`
    - **macOS / Linux:** run `./start.sh` in the folder
-3. The first run installs everything (a few minutes), asks for your email and a password, then opens the app in your browser.
-4. In the app: upload your CV → **Analyze** → **Sync** to fill your profile → run a job scan.
+3. The first run installs everything (a few minutes, including a browser used to fill in application forms), asks for your email and a password, then opens the app in your browser.
+4. In the app, the setup window walks you through the rest: upload your CV, check your profile, optionally connect an email account, then search.
 
 Next time, just start it again; it opens in seconds. Press **Ctrl+C** in the terminal window to stop.
 
 - Your data stays on your computer: a local database in `data/`, settings in `.env`.
-- **Safe by default:** applications are only *drafted*. Nothing is sent until you set `AUTO_APPLY_MODE=send` and configure email in `.env`.
-- Options: `--scheduler` (scan for new jobs every few hours while running), `--port 8081`, `--reset-password`, `--no-browser`.
+- **Nothing to edit by hand:** sending emails and filling in forms on LinkedIn, Indeed or company sites are each person's own choices in the app. Applications are drafts, and every site is off, until they choose otherwise.
+- Automatic searches run every few hours while the app is open, for people who ticked **Run automatically**.
+- Options: `--no-scheduler`, `--port 8081`, `--reset-password`, `--no-browser`.
 - Several people can each register their own account on the same installation.
 
 
@@ -298,10 +299,10 @@ With `start.sh` / `start.bat`, the email and password you choose on first start 
 
 1. A setup window opens on first login. **Upload your CV**: the profile is filled in for any profession (software, finance, marketing, engineering, healthcare, HR, sales, legal, teaching...) in English or French.
 2. Check the job titles you want, where you want to work, where you live, and your key skills.
-3. Optional: connect an email account (Gmail app password) to send applications. Without it, applications are prepared as drafts.
+3. Optional: connect an email account (Gmail app password) and choose **Send the application automatically**. Without it, applications are prepared as drafts. In the same step, company-website forms can be switched on; LinkedIn Easy Apply and Indeed are in **User Settings** (they don't allow automation and may restrict accounts).
 4. Tick **Run automatically** and/or click **Save & search jobs now**. Nothing runs for anyone whose profile is incomplete.
 
-The person running the installation sets the ceiling in `.env`: with `AUTO_APPLY_MODE=draft` (the default here) nobody's applications are sent, whatever they choose in their own settings.
+Whoever runs the installation can still set a ceiling in `.env`: `AUTO_APPLY_MODE=draft` means nobody's applications are sent, and `AUTO_APPLY_WEB_ENABLED=false` means no forms are filled in, whatever people choose in the app.
 
 ### Also easy: with Docker (no Python needed)
 
@@ -315,9 +316,9 @@ Open http://localhost:8080 and **Sign up**. No `.env` is needed: secrets are gen
 
 - Stop: `start-docker.bat stop` / `./start-docker.sh stop`
 - Update after downloading a new version: run the start script again (it rebuilds).
-- Automatic scans every few hours: `docker compose -f docker-compose.local.yml --profile scheduler up -d`
+- Automatic searches run in a second container, for people who ticked **Run automatically**.
 - Another port: set `JOBESTHUB_PORT=8081` before starting.
-- Same safe defaults (draft only); put any overrides in an optional `.env`.
+- Same choices as above, all made in the app; an optional `.env` can set a ceiling.
 
 ### Option A: Running with Docker (servers, all-in-one with Postgres + Ollama)
 
@@ -413,8 +414,9 @@ python scripts/check_inbox.py --loop
 | `CLAUDE_API_KEY` | *(empty)* | Anthropic API key for Claude 3.5 Sonnet. |
 | `GEMINI_API_KEY` | *(empty)* | Google Gemini API key. |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | Address of local Ollama instance. |
-| `AUTO_APPLY_MODE` | `draft` | `draft` writes `.eml` files; `send` sends live emails. |
-| `OUTBOUND_SEND_ENABLED` | `false` | Master safety switch for live email dispatch. |
+| `AUTO_APPLY_MODE` | `send` | Ceiling for everyone: `draft` = never send, `send` = each person may choose to send (they start on drafts). |
+| `OUTBOUND_SEND_ENABLED` | `false` (`true` with the launchers) | Master switch for live email dispatch. |
+| `AUTO_APPLY_WEB_ENABLED` | `true` | Ceiling for filling in forms; each person still opts in per site (company sites, LinkedIn, Indeed). |
 | `SMTP_HOST` | `smtp.gmail.com` | Outgoing email server host. |
 | `SMTP_PORT` | `587` | Outgoing email server port. |
 | `SMTP_USER` | *(empty)* | Outgoing email username / address. |

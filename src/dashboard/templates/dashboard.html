@@ -1054,7 +1054,7 @@
                     <span id="profIndCookiePreview" style="color:var(--cyan-light);font-family:monospace">None</span>
                   </div>
                   <button type="button" class="btn btn-sm btn-indeed" onclick="openBulkIndeedModal()" style="width:100%;margin-bottom:8px;padding:6px;font-size:11px" title="Open Indeed Auto-Apply Assistant">
-                    🔵 View & 1-Click Apply to Indeed Jobs (218) ↗
+                    🔵 View & 1-Click Apply to Indeed Jobs ↗
                   </button>
                   <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#fff;cursor:pointer;margin-bottom:8px">
                     <input type="checkbox" id="profAutoApplyIndeed" checked style="accent-color:var(--cyan)">
@@ -1706,14 +1706,14 @@
                 </div>
 
                 <div style="font-size:11px;color:#f59e0b;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.25);border-radius:6px;padding:8px 10px;margin-bottom:12px;line-height:1.4">
-                  🛡️ <strong>Safety Protected:</strong> Automated background headless Easy Apply is disabled to prevent LinkedIn Sentinel from terminating your desktop browser session. Use the <strong>💼 1-Click Apply</strong> button directly on any job card/table to safely open, auto-copy your tailored pitch, and record your application!
+                  ⚠️ <strong>Your choice:</strong> automatic Easy Apply only runs if you tick the box below <em>and</em> "Send the application automatically" is chosen in setup. LinkedIn doesn't allow automated applying and may restrict accounts that do it. The safer option: the <strong>💼 1-Click Apply</strong> button on each job opens it, copies your pitch and records the application.
                 </div>
                 <button type="button" class="btn btn-sm btn-linkedin" onclick="switchAppMode('jobs'); switchJobsTab('postings'); setJobQuickFilter('linkedin')" style="width:100%;margin-bottom:12px;padding:8px;font-size:12px" title="Jump to LinkedIn jobs in Postings Explorer">
                   💼 View & 1-Click Apply to LinkedIn Jobs ↗
                 </button>
                 <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#fff;cursor:pointer;margin-bottom:14px">
                   <input type="checkbox" id="usAutoApplyLinkedin" style="accent-color:var(--cyan)">
-                  <span>Auto-apply via LinkedIn (Headless Easy Apply — Requires dedicated secondary session)</span>
+                  <span>Apply automatically with LinkedIn Easy Apply (off by default)</span>
                 </label>
               </div>
 
@@ -1764,11 +1764,11 @@
                   <div>Preview: <span id="indCookiePreview" style="color:var(--cyan-light);font-family:monospace">None</span></div>
                 </div>
                 <button type="button" class="btn btn-sm btn-indeed" onclick="openBulkIndeedModal()" style="width:100%;margin-bottom:12px;padding:8px;font-size:12px" title="Open Indeed Auto-Apply Assistant">
-                  🔵 View & 1-Click Apply to Indeed Jobs (218) ↗
+                  🔵 View & 1-Click Apply to Indeed Jobs ↗
                 </button>
                 <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#fff;cursor:pointer;margin-bottom:14px">
-                  <input type="checkbox" id="usAutoApplyIndeed" checked style="accent-color:var(--cyan)">
-                  <span>Auto-apply via Indeed (Indeed Apply & company portals)</span>
+                  <input type="checkbox" id="usAutoApplyIndeed" style="accent-color:var(--cyan)">
+                  <span>Apply automatically with Indeed Apply (off by default; Indeed may restrict accounts that use automation)</span>
                 </label>
               </div>
 
@@ -3677,6 +3677,16 @@
             <div id="onbServerModeNote" style="display:none;font-size:11px;color:#facc15;margin-top:4px">This installation only allows drafts; nothing will be sent.</div>
           </div>
         </div>
+        <div id="onbFormsBlock" style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px">
+          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;font-size:12.5px">
+            <input type="checkbox" id="onbCompanyForms" style="margin-top:2px">
+            <span><strong>Also fill in application forms on company websites</strong> (Greenhouse, Lever, Workday...) when "Send automatically" is chosen. If a form needs something it can't answer, or shows a robot check, the job is left for you to finish.</span>
+          </label>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:8px">
+            LinkedIn Easy Apply and Indeed: connect them in <a href="javascript:void(0)" onclick="closeOnboardingModal(); switchAppMode('jobs'); switchJobsTab('user_settings')" style="color:var(--cyan)">Settings</a>. Off unless you switch them on there.
+            <span style="color:#facc15">LinkedIn and Indeed don't allow automated applying and may restrict accounts that do it.</span>
+          </div>
+        </div>
         <div class="onb-guide-box">
           <div style="font-weight:700;color:var(--cyan-light);margin-bottom:6px">🔑 Gmail app password in 1 minute</div>
           <div style="color:var(--text);font-size:11.5px;line-height:1.6">
@@ -3719,7 +3729,7 @@
     </div>
   </div>
 
-  <script src="/static/js/app.js?v=7.0.1"></script>
+  <script src="/static/js/app.js?v=7.1.0"></script>
   <!-- Real-Time Floating Notification Toasts -->
   <div id="notifToastContainer" style="position:fixed;bottom:96px;right:24px;display:flex;flex-direction:column-reverse;gap:10px;z-index:99999;pointer-events:none"></div>
 

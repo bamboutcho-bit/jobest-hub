@@ -9,6 +9,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
+# Local single-container setup: also install a browser to fill in application forms
+# (the full stack uses a separate browser container instead).
+ARG INSTALL_BROWSER=0
+RUN if [ "$INSTALL_BROWSER" = "1" ]; then python -m playwright install --with-deps chromium; fi
+
 COPY . .
 
 CMD ["python", "scripts/run_pipeline.py", "--loop"]

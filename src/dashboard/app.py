@@ -116,6 +116,13 @@ def _can_write_owned(user, owner_id: int | None) -> bool:
     return _is_admin(user) or (owner_id is not None and owner_id == user.id)
 
 
+def _user_custom_env(us) -> dict:
+    try:
+        return json.loads(us.custom_env_json) if us is not None and us.custom_env_json else {}
+    except Exception:
+        return {}
+
+
 def _owned_job(session, job_id, request: Request, *, write: bool = False) -> JobPosting:
     """Load a job the current user may see (write=True: may change). Other people's jobs look like they don't exist."""
     from src.auth.service import get_current_user_optional
@@ -4375,7 +4382,7 @@ def api_user_get_settings(request: Request):
                 "linkedin_cookie": "••••••••" if custom_env.get("LINKEDIN_COOKIE") or eff.get("linkedin_cookie") else None,
                 "indeed_cookie": "••••••••" if custom_env.get("INDEED_COOKIE") or eff.get("indeed_cookie") else None,
                 "auto_apply_linkedin_enabled": custom_env.get("AUTO_APPLY_LINKEDIN_ENABLED", eff.get("auto_apply_linkedin_enabled", False)),
-                "auto_apply_indeed_enabled": custom_env.get("AUTO_APPLY_INDEED_ENABLED", eff.get("auto_apply_indeed_enabled", True)),
+                "auto_apply_indeed_enabled": custom_env.get("AUTO_APPLY_INDEED_ENABLED", eff.get("auto_apply_indeed_enabled", False)),
                 "custom_env": custom_env,
             }
         }
@@ -4525,7 +4532,7 @@ def api_user_get_integrations(request: Request):
             "has_cookie": bool(ind_cookie),
             "cookie_preview": f"{ind_cookie[:10]}...{ind_cookie[-4:]}" if len(ind_cookie) > 16 else ("Configured" if ind_cookie else None),
             "profile_url": custom.get("INDEED_PROFILE_URL") or "",
-            "auto_apply_enabled": custom.get("AUTO_APPLY_INDEED_ENABLED", eff.get("auto_apply_indeed_enabled", True)),
+            "auto_apply_enabled": custom.get("AUTO_APPLY_INDEED_ENABLED", eff.get("auto_apply_indeed_enabled", False)),
             "verified_at": custom.get("INDEED_VERIFIED_AT"),
             "status": "ready" if ind_cookie else "disconnected",
         },
@@ -4743,6 +4750,7 @@ class QuickOnboardRequest(BaseModel):
     alert_email: Optional[str] = None
     min_match_score: Optional[int] = None
     auto_apply_mode: Optional[str] = None
+    company_forms_enabled: Optional[bool] = None  # let the browser fill in forms on company career sites
 
 
 class CvQuickParseRequest(BaseModel):
@@ -4810,6 +4818,10 @@ def api_user_get_setup_status(request: Request):
                 "auto_apply_mode": user_mode,
                 "effective_apply_mode": clamp_apply_mode(user_mode),
                 "server_apply_mode": clamp_apply_mode(settings.auto_apply_mode, "send"),
+                "company_forms_enabled": bool(_user_custom_env(us).get("AUTO_APPLY_WEB_ENABLED", False)),
+                "linkedin_auto_apply": bool(_user_custom_env(us).get("AUTO_APPLY_LINKEDIN_ENABLED", False)),
+                "indeed_auto_apply": bool(_user_custom_env(us).get("AUTO_APPLY_INDEED_ENABLED", False)),
+                "server_allows_forms": bool(settings.auto_apply_web_enabled),
             },
         }
 
@@ -4898,6 +4910,13 @@ def api_user_quick_onboard(req: QuickOnboardRequest, request: Request):
         if req.alert_email is not None: us.alert_email = req.alert_email
         if req.min_match_score is not None: us.min_match_score = req.min_match_score
         if req.auto_apply_mode in ("off", "draft", "send"): us.auto_apply_mode = req.auto_apply_mode
+        if req.company_forms_enabled is not None:
+            try:
+                custom = json.loads(us.custom_env_json) if us.custom_env_json else {}
+            except Exception:
+                custom = {}
+            custom["AUTO_APPLY_WEB_ENABLED"] = bool(req.company_forms_enabled)
+            us.custom_env_json = json.dumps(custom)
         us.updated_at = datetime.now(timezone.utc)
 
         session.commit()
