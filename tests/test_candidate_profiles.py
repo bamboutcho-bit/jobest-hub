@@ -205,8 +205,12 @@ def test_user_cv_generation_and_upload():
             session=session
         )
         assert up_res["ok"] is True
-        assert "uploads" in up_res["resume_path"].replace("\\", "/")
-        assert os.path.exists(up_res["resume_path"])
+        # A .txt CV is kept as .txt (never renamed to .pdf, which would attach a broken PDF to applications);
+        # its text is read, and a real PDF is generated from the profile when one is needed.
+        assert up_res["filename"] == "jane_custom_cv.txt"
+        assert up_res["resume_path"] is None
+        assert up_res["text_length"] > 0
+        assert "Terraform" in up_res["analysis"]["top_skills"]
 
         # 3. Clean up
         try:

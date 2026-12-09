@@ -30,31 +30,40 @@ TECH_TAXONOMY: dict[str, list[str]] = {
         "java", "spring boot", "spring mvc", "spring data", "spring security", "hibernate", "jpa",
         "python", "django", "fastapi", "flask", "node.js", "express", "nest.js", "golang", "c#",
         ".net", "php", "laravel", "ruby", "rails", "rust", "scala", "c++", "c", "rest api", "restful apis",
-        "graphql", "microservices", "grpc", "soap", "jwt", "oauth2", "openapi", "swagger"
+        "graphql", "microservices", "grpc", "soap", "jwt", "oauth2", "openapi", "swagger",
+        "django rest framework", "celery", "spring mvc", "maven", "gradle", "kotlin"
     ],
     "frontend": [
         "javascript", "typescript", "react", "reactjs", "next.js", "angular", "vue", "vuejs",
         "nuxt", "html", "html5", "css", "css3", "sass", "tailwind", "tailwind css", "bootstrap",
-        "redux", "axios", "webpack", "vite", "ui/ux", "responsive design"
+        "redux", "axios", "webpack", "vite", "ui/ux", "responsive design", "figma"
+    ],
+    "mobile": [
+        "android", "ios", "swift", "flutter", "dart", "react native"
     ],
     "databases": [
         "sql", "postgresql", "postgres", "mysql", "mariadb", "oracle", "sql server", "sqlite",
-        "mongodb", "redis", "elasticsearch", "cassandra", "dynamodb", "neo4j", "database design"
+        "mongodb", "redis", "elasticsearch", "cassandra", "dynamodb", "neo4j", "database design",
+        "bigquery", "snowflake"
     ],
     "cloud_devops": [
         "docker", "kubernetes", "k8s", "azure", "aws", "gcp", "google cloud", "ci/cd", "git",
         "github", "gitlab", "linux", "bash", "terraform", "ansible", "jenkins", "github actions",
-        "nginx", "apache", "prometheus", "grafana", "devops", "cloud computing"
+        "nginx", "apache", "prometheus", "grafana", "devops", "cloud computing", "helm", "serverless"
     ],
     "ai_ml": [
         "machine learning", "artificial intelligence", "deep learning", "nlp", "llm", "tensorflow",
         "pytorch", "scikit-learn", "pandas", "numpy", "computer vision", "generative ai", "langchain",
-        "prompt engineering", "data science", "data analysis"
+        "prompt engineering", "data science", "data analysis", "mlops", "statistics"
+    ],
+    "data_engineering": [
+        "etl", "airflow", "spark", "dbt", "data pipelines", "power bi", "tableau", "excel"
     ],
     "architecture_tools": [
         "microservices", "event-driven", "kafka", "rabbitmq", "activemq", "unit testing", "junit",
         "mockito", "test-driven development", "tdd", "agile", "scrum", "jira", "solid principles",
-        "design patterns", "clean code", "system architecture"
+        "design patterns", "clean code", "system architecture", "pytest", "selenium", "cypress",
+        "playwright", "test automation", "jest", "storybook"
     ]
 }
 
@@ -281,162 +290,59 @@ def _clean_pdf_string(raw: str) -> str:
 
 
 def analyze_cv_content(text: str) -> dict[str, Any]:
-    """Perform NLP & ML feature extraction on raw CV text.
-    
-    Extracts:
-    - Contact Information (Name, Email, Phone, Location, Profiles)
-    - Professional Experience & Estimated Years
-    - Education Degrees & Institutions
-    - Categorized Technical Competencies
-    - TF-IDF Vocabulary Weights
-    - Target Roles Recommendations
-    """
-    if not text:
+    """Extract structured profile fields from any candidate's CV text (see src/candidate/cv_parser.py)."""
+    from src.candidate.cv_parser import parse_cv
+    if not text or not text.strip():
         return {
-            "name": "", "email": "", "phone": "", "location": "",
+            "name": "", "headline": "", "email": "", "phone": "", "location": "",
             "linkedin": "", "github": "", "education": [], "experience": [],
-            "experience_years": 0, "degree_level": "none", "categorized_skills": {},
-            "top_skills": [], "target_roles": [], "summary": ""
+            "experience_years": 0, "degree_level": "none", "seniority": "entry", "categorized_skills": {},
+            "top_skills": [], "skill_weights": {}, "target_roles": [], "languages": {},
+            "target_locations": [], "summary": "",
         }
+    return parse_cv(text, TECH_TAXONOMY)
 
-    # 1. Contact Information Extraction
-    email_match = re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b', text)
-    email = email_match.group(0) if email_match else ""
 
-    phone_match = re.search(r'(\+?\d{1,4}[-.\s]??(?:\(?\d{1,4}\)?[-.\s]??)?\d{1,4}[-.\s]??\d{1,4}[-.\s]??\d{1,9})', text)
-    phone = phone_match.group(0).strip() if phone_match else ""
+def extract_text_from_docx(path: str | Path) -> str:
+    """Plain text of a .docx (Office Open XML) file, one paragraph per line. Standard library only."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(path) as zf:
+            xml = zf.read("word/document.xml")
+    except Exception as exc:
+        logger.warning("Could not open DOCX %s: %s", path, exc)
+        return ""
+    lines = []
+    for para in ET.fromstring(xml).iter(f"{ns}p"):
+        parts = []
+        for node in para.iter():
+            if node.tag == f"{ns}t" and node.text:
+                parts.append(node.text)
+            elif node.tag == f"{ns}tab":
+                parts.append(" | ")
+            elif node.tag in (f"{ns}br", f"{ns}cr"):
+                parts.append("\n")
+        line = "".join(parts).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
 
-    linkedin_match = re.search(r'(linkedin\.com/in/[A-Za-z0-9_-]+)', text, re.I)
-    linkedin = f"https://{linkedin_match.group(0)}" if linkedin_match else ""
 
-    github_match = re.search(r'(github\.com/[A-Za-z0-9_-]+)', text, re.I)
-    github = f"https://{github_match.group(0)}" if github_match else ""
-
-    # Candidate Name (Header identification: clean first 2-3 words, stopping before title)
-    name = ""
-    header_chunk = text[:150]
-    for stopper in ("ENGINEER", "DEVELOPER", "INGÉNIEUR", "INGENIEUR", "PROFILE", "CURRICULUM"):
-        if stopper in header_chunk.upper():
-            header_chunk = re.split(stopper, header_chunk, flags=re.I)[0]
-    name_tokens = [w for w in re.findall(r'[A-Za-z]+', header_chunk) if len(w) > 1][:3]
-    if len(name_tokens) >= 2:
-        name = " ".join(name_tokens).title()
-
-    # Location Extraction
-    location = ""
-    if "morocco" in text.lower() or "maroc" in text.lower():
-        if "salé" in text.lower() or "sale" in text.lower() or "rabat" in text.lower():
-            location = "Salé / Rabat, Morocco"
-        elif "casablanca" in text.lower():
-            location = "Casablanca, Morocco"
-        else:
-            location = "Morocco"
-    elif "france" in text.lower() or "paris" in text.lower():
-        location = "Paris, France"
-
-    # 2. Education & Degree Extraction
-    education_entries = []
-    degree_level = "bachelor"  # default
-    if re.search(r'\b(phd|doctorate|doctorat)\b', text, re.I):
-        degree_level = "phd"
-        education_entries.append("PhD / Doctorate")
-    elif re.search(r'\b(engineer|ingénieur|master|miage|bac\+5|msc|magister)\b', text, re.I):
-        degree_level = "master"
-        if "miage" in text.lower():
-            education_entries.append("Engineer in Computer Methods Applied to Business Management (MIAGE) — EMSI")
-        else:
-            education_entries.append("Master's Degree / State Engineer (Bac+5)")
-    elif re.search(r'\b(bachelor|licence|bac\+3|bsc)\b', text, re.I):
-        degree_level = "bachelor"
-        education_entries.append("Bachelor's Degree / Licence (Bac+3)")
-
-    if "emsi" in text.lower() or "école marocaine des sciences de l'ingénieur" in text.lower():
-        education_entries.append("École Marocaine des Sciences de l'Ingénieur (EMSI)")
-
-    # 3. Experience & Years Extraction
-    years_found = [int(y) for y in re.findall(r'\b(20[12]\d)\b', text)]
-    if years_found:
-        min_year = min(years_found)
-        max_year = max(years_found)
-        # Career span
-        exp_years = max(1, min(15, max_year - min_year + 1))
-    else:
-        exp_years = 4
-
-    exp_roles: list[dict[str, str]] = []
-    role_patterns = [
-        (r'Freelance Fullstack Developer[^\d]+(\d{4}|\w+\s+\d{4})[^\w]+(Present|\d{4})', "Freelance Fullstack Developer (HR CRM / Spring Boot & React)"),
-        (r'IT Instructor[^\d]+(\d{4}|\w+\s+\d{4})', "IT Instructor (Computer Science, AI, Cloud & Web Dev)"),
-        (r'Support Engineer[^\d]+(\d{2}/\d{2}/\d{4}|\d{4})', "Support Engineer (Microsoft Intune & Azure AD)"),
-        (r'Junior Fullstack Engineer[^\d]+(\d{4})', "Junior Fullstack Engineer (Spring Boot / ReactJS)"),
-        (r'Internship[^\d]+(\d{4})', "Software Engineering Intern (DXC Technologies)"),
-    ]
-    for pat, label in role_patterns:
-        if re.search(pat, text, re.I):
-            exp_roles.append({"role": label})
-
-    # 4. Categorized Technical Skills Identification
-    text_lower = text.lower()
-    categorized_skills: dict[str, list[str]] = {}
-    matched_skills_set: set[str] = set()
-
-    for category, skills in TECH_TAXONOMY.items():
-        found = []
-        for s in skills:
-            # Word boundary matching
-            pattern = r'\b' + re.escape(s) + r'\b'
-            if re.search(pattern, text_lower):
-                found.append(s.title() if len(s) > 3 else s.upper())
-                matched_skills_set.add(s)
-        if found:
-            categorized_skills[category] = found
-
-    # 5. TF-IDF Term Weight Modeling
-    words = re.findall(r'\b[a-zA-Z][a-zA-Z0-9+#.-]{1,20}\b', text_lower)
-    word_counts = Counter(words)
-    total_words = len(words) or 1
-
-    # Skill TF weights
-    skill_tf: dict[str, float] = {}
-    for s in matched_skills_set:
-        count = word_counts.get(s, 0)
-        # Term Frequency with sublinear scaling
-        tf = 1.0 + math.log(count) if count > 0 else 0.5
-        skill_tf[s] = round(tf, 3)
-
-    # Top skills sorted by TF weight
-    sorted_skills = sorted(skill_tf.items(), key=lambda x: x[1], reverse=True)
-    top_skills = [k.title() if len(k) > 3 else k.upper() for k, _ in sorted_skills[:20]]
-
-    # 6. Target Roles Recommendation
-    target_roles = [
-        "Backend Engineer",
-        "Java Developer",
-        "Java Backend Engineer",
-        "Spring Boot Developer",
-        "Fullstack Developer",
-        "Software Engineer",
-        "DevOps Engineer",
-        "Machine Learning Engineer"
-    ]
-
-    return {
-        "name": name,
-        "email": email,
-        "phone": phone,
-        "location": location,
-        "linkedin": linkedin,
-        "github": github,
-        "education": education_entries,
-        "degree_level": degree_level,
-        "experience": exp_roles,
-        "experience_years": exp_years,
-        "categorized_skills": categorized_skills,
-        "top_skills": top_skills,
-        "skill_weights": skill_tf,
-        "target_roles": target_roles,
-        "summary": f"Engineer in Computer Methods Applied to Business Management (MIAGE) with hands-on expertise in {', '.join(top_skills[:6])}. Specializes in scalable backend architectures and modern full-stack engineering."
-    }
+def extract_cv_text(path: str | Path) -> str:
+    """Readable text of an uploaded CV (.pdf, .docx or .txt). Returns "" rather than binary garbage."""
+    p = Path(path)
+    if not p.is_file():
+        return ""
+    suffix = p.suffix.lower()
+    if suffix == ".pdf":
+        return extract_text_from_pdf(p)
+    if suffix == ".docx":
+        return extract_text_from_docx(p)
+    if suffix in (".txt", ".md", ".text"):
+        return p.read_text(encoding="utf-8", errors="replace").strip()
+    return ""
 
 
 def compute_job_cv_match(job_data: dict[str, Any], candidate_features: dict[str, Any]) -> dict[str, Any]:

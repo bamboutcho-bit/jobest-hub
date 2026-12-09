@@ -2343,23 +2343,35 @@ def api_download_candidate_cv(request: Request, _: bool = Depends(_auth)):
     )
 
 
+def _candidate_cv_text(uid: int | None, profile: dict | None) -> tuple[str, Path | None]:
+    """Text of the user's own CV: the uploaded/generated PDF if readable, else the stored CV text.
+
+    Never auto-generates a PDF here: analysing a PDF built from the profile would just echo the profile back.
+    """
+    from src.candidate.cv_ml_engine import extract_cv_text
+    from src.candidate.profile_manager import resolve_user_resume_path
+    resume_path = resolve_user_resume_path(user_id=uid, profile=profile, auto_generate=False)
+    stored = (profile or {}).get("resume_text") or ""
+    # Older uploads stored raw PDF/DOCX bytes as "text"; ignore that and re-read the file instead.
+    looks_binary = stored.lstrip().startswith(("%PDF", "PK")) or sum(
+        1 for ch in stored[:2000] if not (ch.isprintable() or ch.isspace())) > 20
+    if stored and not looks_binary:
+        return stored, resume_path
+    text = extract_cv_text(resume_path) if resume_path and resume_path.is_file() else ""
+    return text, resume_path
+
+
 @app.get("/api/candidate/cv/analyze")
 def api_analyze_candidate_cv(request: Request, _: bool = Depends(_auth)):
     """Analyze the candidate's CV using machine learning and NLP feature extraction."""
     from src.auth.service import get_current_user_optional
-    from src.candidate.cv_ml_engine import extract_text_from_pdf, analyze_cv_content
-    from src.candidate.profile_manager import get_active_profile, resolve_user_resume_path
+    from src.candidate.cv_ml_engine import analyze_cv_content
+    from src.candidate.profile_manager import get_active_profile
 
     user = get_current_user_optional(request)
     uid = user.id if user else None
     profile = get_active_profile(user_id=uid)
-
-    resume_path = resolve_user_resume_path(user_id=uid, profile=profile, auto_generate=True)
-    text = ""
-    if resume_path and resume_path.is_file():
-        text = extract_text_from_pdf(resume_path)
-    if not text and profile and profile.get("resume_text"):
-        text = profile["resume_text"]
+    text, resume_path = _candidate_cv_text(uid, profile)
 
     if not text:
         raise HTTPException(404, "No readable CV text found. Please upload or generate a CV in Candidate Profile Studio.")
@@ -2391,11 +2403,14 @@ def api_upload_candidate_cv(req: CvUploadRequest, request: Request, _: bool = De
         except Exception as e:
             raise HTTPException(400, f"Invalid base64 payload: {e}")
         
-        return save_user_uploaded_cv(
-            user_id=uid,
-            file_bytes=file_bytes,
-            original_filename=req.filename,
-        )
+        try:
+            return save_user_uploaded_cv(
+                user_id=uid,
+                file_bytes=file_bytes,
+                original_filename=req.filename or "",
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
     if req.resume_text:
         # Save resume text to active profile and auto-generate PDF
@@ -2424,19 +2439,13 @@ def api_generate_candidate_cv(req: Optional[CvUploadRequest] = None, request: Re
 def api_sync_cv_to_profile(profile_id: Optional[int] = None, request: Request = None, _: bool = Depends(_auth)):
     """Synchronize ML-extracted CV features into the candidate profile database."""
     from src.auth.service import get_current_user_optional
-    from src.candidate.cv_ml_engine import extract_text_from_pdf, analyze_cv_content
-    from src.candidate.profile_manager import get_active_profile, update_profile, resolve_user_resume_path
+    from src.candidate.cv_ml_engine import analyze_cv_content
+    from src.candidate.profile_manager import get_active_profile, profile_updates_from_cv, update_profile
 
     user = get_current_user_optional(request) if request else None
     uid = user.id if user else None
     active = get_active_profile(user_id=uid)
-
-    resume_path = resolve_user_resume_path(user_id=uid, profile=active, auto_generate=True)
-    text = ""
-    if resume_path and resume_path.is_file():
-        text = extract_text_from_pdf(resume_path)
-    if not text and active and active.get("resume_text"):
-        text = active["resume_text"]
+    text, _ = _candidate_cv_text(uid, active)
 
     if not text:
         raise HTTPException(404, "No CV text available to analyze. Please upload or generate a CV first.")
@@ -2446,22 +2455,14 @@ def api_sync_cv_to_profile(profile_id: Optional[int] = None, request: Request = 
     if not target_id:
         raise HTTPException(404, "No active profile found to sync with")
 
-    update_data = {
-        "name": analysis.get("name") or active.get("name") or "Candidate",
-        "headline": f"Software Engineer ({', '.join(analysis.get('top_skills', [])[:4])})" if analysis.get("top_skills") else (active.get("headline") or "Software Engineer"),
-        "current_location": analysis.get("location") or active.get("current_location") or "",
-        "experience_years": analysis.get("experience_years", active.get("experience_years", 0)),
-        "degree_level": analysis.get("degree_level", active.get("degree_level", "bachelor")),
-        "core_stack": analysis.get("top_skills", []),
-        "keywords": [s.lower() for s in analysis.get("top_skills", [])],
-        "target_titles": analysis.get("target_roles", []),
-        "resume_text": text[:5000],
-    }
+    update_data = profile_updates_from_cv(analysis, active, overwrite=True)
+    update_data["resume_text"] = text[:20000]
 
     updated = update_profile(target_id, update_data, user_id=uid)
     return {
         "ok": True,
         "message": "Active candidate profile successfully updated from CV analysis! ✓",
+        "updated_fields": sorted(k for k in update_data if k != "resume_text"),
         "profile": updated
     }
 
@@ -5004,7 +5005,10 @@ def api_candidate_quick_parse(req: CvQuickParseRequest, request: Request):
             content = base64.b64decode(raw_b64)
             filename = (req.filename or "cv.pdf")
             if uid:
-                res = save_user_uploaded_cv(uid, content, filename)
+                try:
+                    res = save_user_uploaded_cv(uid, content, filename)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc))
                 saved_path = res.get("resume_path")
                 extracted_text = res.get("text_length") and res.get("profile", {}).get("resume_text") or ""
                 analysis = res.get("analysis", {})
@@ -5015,18 +5019,16 @@ def api_candidate_quick_parse(req: CvQuickParseRequest, request: Request):
                     "resume_path": saved_path,
                 }
             else:
-                if filename.lower().endswith(".pdf"):
-                    temp_dir = Path("candidate_data/temp_uploads")
-                    temp_dir.mkdir(parents=True, exist_ok=True)
-                    temp_path = temp_dir / f"temp_{int(datetime.now().timestamp())}.pdf"
-                    temp_path.write_bytes(content)
-                    extracted_text = extract_text_from_pdf(temp_path)
-                    try:
-                        temp_path.unlink()
-                    except Exception:
-                        pass
-                else:
-                    extracted_text = content.decode("utf-8", errors="ignore")
+                import tempfile
+                from src.candidate.cv_ml_engine import extract_cv_text
+                suffix = Path(filename).suffix.lower()
+                if suffix in (".pdf", ".docx", ".txt"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        temp_path = Path(tmp) / f"cv{suffix}"
+                        temp_path.write_bytes(content)
+                        extracted_text = extract_cv_text(temp_path)
+        except HTTPException:
+            raise
         except Exception as e:
             logger.warning("Error parsing CV base64 upload: %s", e)
     elif req.raw_text and len(req.raw_text.strip()) > 10:

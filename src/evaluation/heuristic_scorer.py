@@ -528,16 +528,10 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
 
     reason_str = " · ".join(reasons) if reasons else f"Heuristic match score: {total_score}% based on stack and target title alignment."
 
+    # Only the candidate's own name; never a global profile or a hard-coded person.
     candidate_name = (profile.get("name") or "").strip()
-    if not candidate_name or candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
-        try:
-            from src.candidate.profile_manager import get_active_profile
-            ap = get_active_profile()
-            candidate_name = (ap.get("name") or "").strip()
-        except Exception:
-            candidate_name = ""
-    if not candidate_name or candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
-        candidate_name = getattr(settings, "sender_display_name", "") or "Hamza Oukhouya"
+    if candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
+        candidate_name = ""
     skills_summary = ", ".join(matched_skills[:4]) if matched_skills else ", ".join(core_stack[:3])
 
     pitch_en = (

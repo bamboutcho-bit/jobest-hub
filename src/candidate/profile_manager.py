@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 # Fallback default values if database has not yet been initialized
 DEFAULT_STATIC_PROFILE = {
     "id": 0,
-    "name": "Hamza Oukhouya",
+    "name": "",
     "is_active": False,
     "headline": "Fullstack Software Engineer",
     "current_location": "Morocco",
@@ -42,7 +42,7 @@ DEFAULT_STATIC_PROFILE = {
     "freelance_hourly_usd": 50,
     "freelance_daily_eur": 400,
     "freelance_currency": "EUR",
-    "calendar_url": "https://cal.com/hamza-oukhouya",
+    "calendar_url": "",
     "degree_level": "bachelor",
     "target_experience_level": "entry",
 }
@@ -728,31 +728,34 @@ def save_user_uploaded_cv(
     original_filename: str,
     session=None
 ) -> dict[str, Any]:
-    """Save user-uploaded CV file, extract readable text and features, and update active profile."""
-    from src.candidate.cv_ml_engine import extract_text_from_pdf, analyze_cv_content
+    """Save a user-uploaded CV (.pdf, .docx or .txt), extract its text, and fill the empty fields of the
+    user's active profile from the CV analysis. Existing values the user entered are never overwritten here;
+    the explicit "Sync to profile" action does that.
+    """
+    from src.candidate.cv_ml_engine import analyze_cv_content, extract_cv_text
 
     if not file_bytes:
         raise ValueError("Uploaded file is empty")
 
+    suffix = Path(original_filename or "").suffix.lower()
+    if suffix not in ALLOWED_CV_SUFFIXES:
+        raise ValueError("Unsupported CV format. Please upload a PDF, DOCX or TXT file.")
+    if suffix == ".pdf" and not file_bytes.startswith(b"%PDF"):
+        raise ValueError("This file is not a valid PDF.")
+    if suffix == ".docx" and not file_bytes.startswith(b"PK"):
+        raise ValueError("This file is not a valid DOCX document.")
+
     upload_dir = Path("uploads") / "resumes" / f"user_{user_id}"
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    safe_name = re.sub(r'[^a-zA-Z0-9_.-]', '_', original_filename or "resume.pdf")
-    if not safe_name.lower().endswith(".pdf"):
-        safe_name = f"{Path(safe_name).stem}.pdf"
-    file_path = upload_dir / safe_name
+    stem = re.sub(r'[^a-zA-Z0-9_.-]', '_', Path(original_filename).stem)[:80] or "resume"
+    file_path = upload_dir / f"{stem}{suffix}"
     file_path.write_bytes(file_bytes)
 
-    # Extract text from uploaded document
-    extracted_text = extract_text_from_pdf(file_path)
-    if not extracted_text:
-        # Try raw text decoding if it was plain text or markdown
-        try:
-            extracted_text = file_bytes.decode("utf-8", errors="ignore").strip()
-        except Exception:
-            pass
-
+    extracted_text = extract_cv_text(file_path)
     analysis = analyze_cv_content(extracted_text) if extracted_text else {}
+    # Only a PDF is attached to applications as-is; for DOCX/TXT a PDF is generated from the profile.
+    attach_path = str(file_path.resolve()) if suffix == ".pdf" else ""
 
     def _persist(s):
         prof = s.scalar(
@@ -767,50 +770,88 @@ def save_user_uploaded_cv(
         )
 
         if not prof:
-            # Create a brand new active profile for this user
             from src.storage.models import User
             u = s.get(User, user_id)
-            full_name = (analysis.get("name") or (u.full_name if u else None) or "Candidate").strip()
             prof = CandidateProfile(
                 user_id=user_id,
-                name=full_name,
+                name=(analysis.get("name") or (u.full_name if u else None) or "Candidate").strip(),
                 is_active=True,
-                resume_path=str(file_path.resolve()),
-                resume_text=extracted_text,
-                current_location=analysis.get("location") or "",
-                headline=f"Software Engineer ({', '.join(analysis.get('top_skills', [])[:3])})" if analysis.get("top_skills") else "Software Engineer",
-                experience_years=analysis.get("experience_years", 3),
-                core_stack=json.dumps(analysis.get("top_skills", []), ensure_ascii=False),
-                keywords=json.dumps(analysis.get("keywords", []), ensure_ascii=False),
             )
             s.add(prof)
-        else:
-            prof.resume_path = str(file_path.resolve())
-            if extracted_text:
-                prof.resume_text = extracted_text
-            if analysis.get("name") and (not prof.name or prof.name in ("Candidate", "My Profile")):
-                prof.name = analysis["name"]
-            if analysis.get("top_skills") and (not prof.core_stack or prof.core_stack in ("[]", "")):
-                prof.core_stack = json.dumps(analysis["top_skills"], ensure_ascii=False)
-            if analysis.get("location") and not prof.current_location:
-                prof.current_location = analysis["location"]
-            if analysis.get("experience_years") and not prof.experience_years:
-                prof.experience_years = analysis["experience_years"]
-            prof.updated_at = datetime.now(timezone.utc)
+            s.flush()
 
-        s.flush()
+        updates = profile_updates_from_cv(analysis, _profile_to_dict(prof), overwrite=False)
+        updates["resume_path"] = attach_path
+        if extracted_text:
+            updates["resume_text"] = extracted_text[:20000]
+        updated = update_profile(prof.id, updates, user_id=user_id, session=s)
+
         return {
             "ok": True,
-            "message": "CV uploaded and processed successfully",
-            "resume_path": str(file_path.resolve()),
-            "filename": safe_name,
+            "message": "CV uploaded and processed successfully" if extracted_text else
+                       "CV uploaded, but no readable text was found (is it a scanned image?). Please fill your profile manually.",
+            "resume_path": attach_path or None,
+            "filename": file_path.name,
             "text_length": len(extracted_text),
             "analysis": analysis,
-            "profile": _profile_to_dict(prof),
+            "filled_fields": sorted(k for k in updates if k not in ("resume_path", "resume_text")),
+            "profile": updated,
         }
 
     if session is not None:
         return _persist(session)
     with get_session() as s:
         return _persist(s)
+
+
+ALLOWED_CV_SUFFIXES = (".pdf", ".docx", ".txt")
+
+_PLACEHOLDER_NAMES = ("", "Candidate", "My Profile", "Primary Profile")
+
+
+def profile_updates_from_cv(analysis: dict[str, Any], current: dict[str, Any], overwrite: bool) -> dict[str, Any]:
+    """Map a CV analysis onto candidate profile fields.
+
+    overwrite=False fills only fields that are empty (used right after upload);
+    overwrite=True replaces them with what the CV says (the explicit "Sync to profile" action).
+    Fields the CV gives no value for are never touched.
+    """
+    if not analysis:
+        return {}
+
+    def _empty(value) -> bool:
+        return value in (None, "", [], {}, 0, "[]", "{}")
+
+    degree = analysis.get("degree_level") or "none"
+    if degree == "associate":
+        degree = "none"  # the scorer and the UI know none/bachelor/master/phd only
+
+    proposed: dict[str, Any] = {
+        "name": analysis.get("name"),
+        "headline": analysis.get("headline") or (analysis.get("target_roles") or [None])[0],
+        "current_location": analysis.get("location"),
+        "experience_years": analysis.get("experience_years"),
+        "degree_level": degree if degree != "none" else None,
+        "target_experience_level": analysis.get("seniority"),
+        "core_stack": analysis.get("top_skills"),
+        "keywords": [s.lower() for s in analysis.get("top_skills") or []],
+        "target_titles": analysis.get("target_roles"),
+        "target_locations": analysis.get("target_locations"),
+        "languages": analysis.get("languages"),
+    }
+    # Fields that hold a (non-empty) default when the profile is created count as empty if still at default.
+    defaults = {"degree_level": "bachelor", "target_experience_level": "entry"}
+
+    updates: dict[str, Any] = {}
+    for key, value in proposed.items():
+        if _empty(value):
+            continue
+        existing = current.get(key)
+        if key == "name":
+            if overwrite or (existing or "").strip() in _PLACEHOLDER_NAMES:
+                updates[key] = value
+            continue
+        if overwrite or _empty(existing) or existing == defaults.get(key):
+            updates[key] = value
+    return updates
 
