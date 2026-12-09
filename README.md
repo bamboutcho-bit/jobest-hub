@@ -290,6 +290,33 @@ Next time, just start it again; it opens in seconds. Press **Ctrl+C** in the ter
 - Several people can each register their own account on the same installation.
 
 
+### First steps for each person
+
+Everyone creates their own account (**Sign up**); profiles, CVs, settings and email accounts are private to each account.
+
+1. A setup window opens on first login. **Upload your CV**: the profile is filled in for any profession (software, finance, marketing, engineering, healthcare, HR, sales, legal, teaching...) in English or French.
+2. Check the job titles you want, where you want to work, where you live, and your key skills.
+3. Optional: connect an email account (Gmail app password) to send applications. Without it, applications are prepared as drafts.
+4. Tick **Run automatically** and/or click **Save & search jobs now**. Nothing runs for anyone whose profile is incomplete.
+
+The person running the installation sets the ceiling in `.env`: with `AUTO_APPLY_MODE=draft` (the default here) nobody's applications are sent, whatever they choose in their own settings.
+
+### Also easy: with Docker (no Python needed)
+
+Install and start [Docker Desktop](https://www.docker.com/products/docker-desktop/), then in the project folder:
+
+- **Windows:** double-click `start-docker.bat`
+- **macOS / Linux:** `./start-docker.sh`
+- or by hand: `docker compose -f docker-compose.local.yml up -d --build`
+
+Open http://localhost:8080 and **Sign up**. No `.env` is needed: secrets are generated on first start and kept in a Docker volume along with the database and uploaded CVs, so everything survives restarts and updates.
+
+- Stop: `start-docker.bat stop` / `./start-docker.sh stop`
+- Update after downloading a new version: run the start script again (it rebuilds).
+- Automatic scans every few hours: `docker compose -f docker-compose.local.yml --profile scheduler up -d`
+- Another port: set `JOBESTHUB_PORT=8081` before starting.
+- Same safe defaults (draft only); put any overrides in an optional `.env`.
+
 ### Option A: Running with Docker (servers, all-in-one with Postgres + Ollama)
 
 Docker bundles PostgreSQL, Ollama local AI, Playwright Chromium, the background discovery engine, the inbox monitor, and the web dashboard in isolated containers.

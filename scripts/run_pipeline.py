@@ -22,90 +22,43 @@ logger = logging.getLogger(__name__)
 
 
 def run_full_cycle() -> None:
-    """Execute both full-time job discovery and freelance client pipeline in a unified cycle for all active users."""
+    """One scheduled cycle: job search (and freelance, if offered) for every user who is ready.
+
+    A user is included only when their profile is complete AND they switched the automation on in
+    the dashboard (see src/candidate/readiness.py). Nobody gets a profile created for them.
+    """
     logger.info("==================================================")
     logger.info("Starting Unified Job & Freelance Automation Cycle")
     logger.info("==================================================")
 
-    # Discover all active users with candidate profiles
-    active_user_ids = []
+    from src.candidate.readiness import users_ready_for_automation
     try:
-        from src.storage.db import get_session
-        from src.storage.models import User, CandidateProfile
-        from sqlalchemy import select
-        with get_session() as session:
-            users = session.scalars(select(User).where(User.is_active.is_(True)).order_by(User.id)).all()
-            for u in users:
-                has_profile = session.scalar(
-                    select(CandidateProfile.id).where(
-                        CandidateProfile.user_id == u.id,
-                        CandidateProfile.is_active.is_(True),
-                    ).limit(1)
-                )
-                if not has_profile:
-                    from sqlalchemy import desc
-                    import json
-                    prof = session.scalar(select(CandidateProfile).where(CandidateProfile.user_id == u.id).order_by(desc(CandidateProfile.id)).limit(1))
-                    if prof:
-                        prof.is_active = True
-                        session.commit()
-                        has_profile = prof.id
-                    else:
-                        from src.candidate.profile_manager import DEFAULT_STATIC_PROFILE
-                        new_prof = CandidateProfile(
-                            user_id=u.id,
-                            name=u.full_name or u.email.split("@")[0],
-                            headline=DEFAULT_STATIC_PROFILE.get("headline", "Fullstack Software Engineer"),
-                            current_location=DEFAULT_STATIC_PROFILE.get("current_location", "Morocco"),
-                            target_locations=json.dumps(DEFAULT_STATIC_PROFILE.get("target_locations", ["Remote", "Europe", "France"])),
-                            target_titles=json.dumps(DEFAULT_STATIC_PROFILE.get("target_titles", ["Software Engineer", "Backend Engineer", "Java Developer"])),
-                            core_stack=json.dumps(DEFAULT_STATIC_PROFILE.get("core_stack", ["Java", "Spring Boot", "React", "Docker", "PostgreSQL"])),
-                            keywords=json.dumps(DEFAULT_STATIC_PROFILE.get("keywords", ["Microservices", "REST API", "CI/CD"])),
-                            negative_keywords="[]",
-                            experience_years=DEFAULT_STATIC_PROFILE.get("experience_years", 3),
-                            languages=json.dumps(DEFAULT_STATIC_PROFILE.get("languages", {"French": "Fluent", "English": "Fluent"})),
-                            freelance_services="[]",
-                            is_active=True,
-                        )
-                        session.add(new_prof)
-                        session.commit()
-                        has_profile = new_prof.id
-                if has_profile:
-                    active_user_ids.append(u.id)
+        user_ids = users_ready_for_automation()
     except Exception as exc:
-        logger.warning("Could not query active users: %s", exc)
-
-    if not active_user_ids:
-        # Fallback to single/default run
-        try:
-            run_pipeline()
-        except Exception as exc:
-            logger.error("Job search pipeline run error: %s", exc)
-
-        try:
-            from src.freelance.orchestrator import run_freelance_pipeline
-            summary = run_freelance_pipeline()
-            logger.info("Freelance automated run finished: %s", summary)
-        except Exception as exc:
-            logger.error("Freelance automation cycle error: %s", exc)
+        logger.error("Could not list users ready for automation: %s", exc)
+        return
+    if not user_ids:
+        logger.info("No user has a complete profile with automation switched on; nothing to do this cycle.")
         return
 
-    logger.info("Executing automated cycle across %s active candidate users: %s", len(active_user_ids), active_user_ids)
-    for uid in active_user_ids:
+    logger.info("Running the automated cycle for %s user(s): %s", len(user_ids), user_ids)
+    from src.candidate.profile_manager import get_active_profile
+    for uid in user_ids:
         logger.info("--- Running pipeline for user_id=%s ---", uid)
         try:
             run_pipeline(user_id=uid)
         except Exception as exc:
             logger.error("Job search pipeline error for user %s: %s", uid, exc)
 
+        # Freelance lead hunting only for people who listed freelance services in their profile.
+        if not (get_active_profile(user_id=uid).get("freelance_services") or []):
+            continue
         try:
             from src.freelance.orchestrator import run_freelance_pipeline
             summary = run_freelance_pipeline(user_id=uid)
             logger.info("Freelance run for user %s finished: %s", uid, summary)
         except Exception as exc:
             logger.error("Freelance automation error for user %s: %s", uid, exc)
-
-
 
 
 def main() -> None:

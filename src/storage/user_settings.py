@@ -144,4 +144,35 @@ def get_user_effective_settings(user_id: Optional[int] = None) -> dict[str, Any]
     except Exception as exc:
         logger.warning("Failed to fetch custom settings for user %s: %s", user_id, exc)
 
+    return apply_server_limits(effective)
+
+
+# The server operator's .env is a ceiling: a user can make automation more careful, never less.
+_MODE_RANK = {"off": 0, "draft": 1, "send": 2}
+# Operator-level features a user can switch off but not on. (LinkedIn/Indeed auto-apply are each user's
+# own choice with their own account; the draft/send ceiling above already stops anything being submitted.)
+_SERVER_SWITCHES = ("outbound_send_enabled", "auto_apply_web_enabled")
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def clamp_apply_mode(user_mode: Any, server_mode: Any = None) -> str:
+    """The more careful of the user's and the server's auto-apply mode (off < draft < send)."""
+    server = str(server_mode if server_mode is not None else settings.auto_apply_mode or "draft").strip().lower()
+    user = str(user_mode or server).strip().lower()
+    server = server if server in _MODE_RANK else "draft"
+    user = user if user in _MODE_RANK else "draft"
+    return user if _MODE_RANK[user] <= _MODE_RANK[server] else server
+
+
+def apply_server_limits(effective: dict[str, Any]) -> dict[str, Any]:
+    effective["auto_apply_mode"] = clamp_apply_mode(effective.get("auto_apply_mode"))
+    for key in _SERVER_SWITCHES:
+        if key in effective:
+            # Users (or their custom env) may switch these off; only the server can switch them on.
+            effective[key] = _as_bool(effective[key]) and _as_bool(getattr(settings, key, False))
     return effective

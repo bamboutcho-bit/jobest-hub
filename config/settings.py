@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     payment_revolut_tag: str = "@hamzaoukhouya"
     payment_cih_rib: str = "230 780 0000000000000000 00"
     payment_attijari_rib: str = "007 780 0000000000000000 00"
-    payment_cashplus_info: str = "Hamza Oukhouya (Casablanca, Morocco)"
+    payment_cashplus_info: str = ""  # set PAYMENT_CASHPLUS_INFO in .env if you take payments
 
     # Event & Notification Message Broker (RabbitMQ / Apache Kafka)
     message_broker: str = "rabbitmq"

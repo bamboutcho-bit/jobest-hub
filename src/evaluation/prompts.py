@@ -4,25 +4,29 @@ from __future__ import annotations
 import json
 from typing import Any
 
-def get_schema_example(candidate_name: str = "Candidate") -> dict[str, Any]:
+def get_schema_example(candidate_name: str = "Candidate", profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Shape of the expected JSON. The texts are placeholders built from the candidate's own profile,
+    so the model never copies another profession's wording."""
+    from src.candidate import letter_text as lt
+    skills = [str(s) for s in ((profile or {}).get("core_stack") or [])[:3]]
     return {
-        "match_score": 88,
+        "match_score": 80,
         "continent": "europe",
-        "experience_level": "entry",
-        "experience_years_required": 1,
+        "experience_level": "mid",
+        "experience_years_required": 3,
         "degree_required": "bachelor",
         "degree_matched": True,
-        "visa_category": "sponsored",
-        "relocation_detected": True,
-        "visa_sponsorship_detected": True,
-        "visa_status_notes": "The posting explicitly mentions visa sponsorship or relocation support.",
-        "key_skills_matched": ["Java", "Spring Boot", "Docker"],
-        "recruiter_pitch_fr": f"Bonjour, je me permets de vous contacter car j'ai découvert votre offre pour le poste. Disposant d'une solide expertise technique sur Java et Spring Boot, je serais ravi d'échanger avec vous sur vos projets. Bien cordialement, {candidate_name}",
-        "recruiter_pitch_en": f"Hello, I came across your opening and wanted to reach out directly. With a strong background in Java, Spring Boot, and scalable systems, I would welcome the opportunity to discuss how my experience aligns with your team's roadmap. Best regards, {candidate_name}",
-        "application_subject": f"Application — Backend Engineer — {candidate_name}",
-        "application_email_en": f"Dear Hiring Team,\n\nI am writing to submit my application for this role. With practical experience in building robust backend services, APIs, and distributed architectures using Java and Spring Boot, I deliver reliable, maintainable code.\n\nPlease find attached my resume detailing my technical achievements. I look forward to speaking with you.\n\nBest regards,\n{candidate_name}",
-        "application_subject_fr": f"Candidature — Développeur Java — {candidate_name}",
-        "application_email_fr": f"Bonjour l'équipe recrutement,\n\nJe me permets de vous soumettre ma candidature pour ce poste. Fort d'une solide expertise en développement backend Java, Spring Boot et microservices, je conçois et déploie des solutions performantes et fiables.\n\nVous trouverez mon CV ci-joint retraçant mon parcours. Je serais ravi d'échanger lors d'un entretien pour détailler ma motivation.\n\nBien cordialement,\n{candidate_name}"
+        "visa_category": "not_specified",
+        "relocation_detected": False,
+        "visa_sponsorship_detected": False,
+        "visa_status_notes": "Nothing about visas or relocation in the posting.",
+        "key_skills_matched": skills or ["<skill from the job that the candidate has>"],
+        "recruiter_pitch_fr": lt.pitch("<Company>", "<Job title>", candidate_name, profile, french=True),
+        "recruiter_pitch_en": lt.pitch("<Company>", "<Job title>", candidate_name, profile),
+        "application_subject": f"Application — <Job title> — {candidate_name}",
+        "application_email_en": lt.application_email("<Company>", "<Job title>", candidate_name, profile),
+        "application_subject_fr": f"Candidature — <Job title> — {candidate_name}",
+        "application_email_fr": lt.application_email("<Company>", "<Job title>", candidate_name, profile, french=True),
     }
 
 
@@ -49,7 +53,7 @@ def build_system_prompt(profile: dict[str, Any] | None = None) -> str:
     if profile.get("resume_text"):
         resume_section = f"\nCANDIDATE RESUME / CV:\n{profile['resume_text']}\n"
 
-    schema_example = get_schema_example(candidate_name)
+    schema_example = get_schema_example(candidate_name, profile)
     profile_data = {k: v for k, v in profile.items() if k != "resume_text"}
 
     return f"""You are a private job-application assistant for one real candidate: {candidate_name}.

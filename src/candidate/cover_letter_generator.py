@@ -45,11 +45,11 @@ def build_company_motivation_letter_text(
         candidate_name = ""
     if " - " in candidate_name:
         candidate_name = candidate_name.split(" - ")[0].strip()
-    headline = _clean_str(p.get("headline") or "Software Engineer")
+    headline = _clean_str(p.get("headline") or "")
     email = _clean_str(p.get("email") or "")
     phone = _clean_str(p.get("phone") or "")
     location = _clean_str(p.get("location") or p.get("current_location") or "Remote")
-    core_stack = p.get("core_stack") or ["Java", "Spring Boot", "React", "PostgreSQL", "Docker"]
+    core_stack = p.get("core_stack") or []
     if isinstance(core_stack, str):
         try:
             import json
@@ -57,17 +57,16 @@ def build_company_motivation_letter_text(
         except Exception:
             core_stack = [s.strip() for s in core_stack.split(",") if s.strip()]
 
-    stack_str = ", ".join(core_stack[:5]) if core_stack else "modern software engineering architectures"
 
     # Job / Company details
     if isinstance(job, dict):
         company = _clean_str(job.get("company") or "the hiring team")
-        title = _clean_str(job.get("title") or "Software Engineer")
+        title = _clean_str(job.get("title") or "this position")
         custom_fr = _clean_str(job.get("application_email_fr") or job.get("recruiter_pitch_fr"))
         custom_en = _clean_str(job.get("application_email_en") or job.get("recruiter_pitch_en"))
     else:
         company = _clean_str(getattr(job, "company", "the hiring team"))
-        title = _clean_str(getattr(job, "title", "Software Engineer"))
+        title = _clean_str(getattr(job, "title", "") or "this position")
         custom_fr = _clean_str(getattr(job, "application_email_fr", "") or getattr(job, "recruiter_pitch_fr", ""))
         custom_en = _clean_str(getattr(job, "application_email_en", "") or getattr(job, "recruiter_pitch_en", ""))
 
@@ -88,12 +87,8 @@ def build_company_motivation_letter_text(
                 if not any(p.lower().startswith(x) for x in ("bonjour", "madame", "cher", "chère", "cordialement", "bien cordialement", "salutations"))
             ]
         else:
-            paragraphs = [
-                f"Je me permets de vous adresser ma candidature pour le poste de {title} au sein de {company}. Passionné par les défis d'ingénierie et l'impact des technologies modernes, j'ai suivi avec beaucoup d'intérêt le développement de votre organisation et la pertinence de vos réalisations.",
-                f"Fort de mon parcours en tant que {headline} et d'une maîtrise approfondie de technologies clés telles que {stack_str}, j'ai conçu et mis en production des architectures performantes, maintenables et sécurisées. Mon approche repose sur une forte rigueur méthodologique, l'optimisation continue des performances et une collaboration étroite avec les équipes produit et métier.",
-                f"Rejoindre {company} représente pour moi l'opportunité de mettre mon énergie, mes compétences techniques et mon sens du résultat au service de vos objectifs stratégiques. Je suis convaincu que mon autonomie et ma capacité d'adaptation me permettront d'être rapidement opérationnel et force de proposition au sein de votre équipe.",
-                f"Vous trouverez ci-joint mon Curriculum Vitae détaillant mes expériences professionnelles et réalisations techniques. Je serais honoré de vous rencontrer lors d'un entretien afin d'approfondir l'adéquation de mon profil avec les enjeux de {company}."
-            ]
+            from src.candidate.letter_text import cover_letter_paragraphs
+            paragraphs = cover_letter_paragraphs(company, title, {**p, "core_stack": core_stack}, french=True)
 
         closing = "Je vous prie d'agréer, Madame, Monsieur, l'expression de mes salutations distinguées."
     else:
@@ -110,12 +105,8 @@ def build_company_motivation_letter_text(
                 if not any(p.lower().startswith(x) for x in ("dear", "hello", "hi", "best regards", "sincerely", "regards"))
             ]
         else:
-            paragraphs = [
-                f"I am writing to express my strong enthusiasm and formally submit my application for the {title} position at {company}. Having followed your company's milestones and industry impact, I am genuinely excited by the prospect of contributing to your team's ongoing initiatives.",
-                f"As a {headline} with hands-on expertise across {stack_str}, I specialize in designing scalable systems, building resilient microservices, and delivering clean, maintainable code. In my previous work, I have consistently focused on engineering excellence, high system availability, and rapid delivery of user-centric features.",
-                f"What specifically appeals to me about {company} is your commitment to technical innovation and quality. I thrive in collaborative environments where ownership, problem-solving, and continuous learning are valued, and I am confident that my technical background and problem-solving mindset align directly with your current goals.",
-                f"Please find attached my resume providing full details on my technical projects and professional achievements. I would welcome the opportunity to discuss how my skill set and experience can support {company}'s roadmap during an interview. Thank you for your time and consideration."
-            ]
+            from src.candidate.letter_text import cover_letter_paragraphs
+            paragraphs = cover_letter_paragraphs(company, title, {**p, "core_stack": core_stack})
 
         closing = "Sincerely,"
 

@@ -2088,63 +2088,42 @@ def api_runs(request: Request, limit: int = 100, _: bool = Depends(_auth)):
 
 
 _pipeline_lock = threading.Lock()
-_pipeline_thread: threading.Thread | None = None
+_pipeline_threads: dict[int | None, threading.Thread] = {}  # one background run per user
 
 
-@app.post("/api/pipeline/run")
-def api_pipeline_run(request: Request, _: bool = Depends(_auth)):
-    from src.auth.service import get_current_user_optional
-    user = get_current_user_optional(request)
-    user_id = user.id if user else None
-
-    # Gate: require at least one active profile with essential fields populated for this user
-    with get_session() as session:
-        query = select(CandidateProfile).where(CandidateProfile.is_active.is_(True))
-        if user_id is not None:
-            query = query.where(CandidateProfile.user_id == user_id)
-        active_profiles = session.scalars(query).all()
-        if not active_profiles and user_id is not None:
-            active_profiles = session.scalars(
-                select(CandidateProfile).where(CandidateProfile.user_id == user_id).order_by(desc(CandidateProfile.id)).limit(1)
-            ).all()
-        if not active_profiles:
-            raise HTTPException(
-                400,
-                "Cannot start pipeline: No active candidate profile found for your account. "
-                "Please create and activate a profile with your target titles, core stack, and keywords first."
-            )
-        # Check that the profile has meaningful data
-        profile = active_profiles[0]
-        missing = []
-        if not profile.core_stack or profile.core_stack in ("[]", "null", ""):
-            missing.append("core_stack (your technical skills)")
-        if not profile.target_titles or profile.target_titles in ("[]", "null", ""):
-            missing.append("target_titles (job titles you're looking for)")
-        if not profile.keywords or profile.keywords in ("[]", "null", ""):
-            missing.append("keywords (search keywords)")
-        if missing:
-            raise HTTPException(
-                400,
-                f"Cannot start pipeline: Your active profile is missing required fields: {', '.join(missing)}. "
-                "Please complete your profile before running the job discovery pipeline."
-            )
-
-    global _pipeline_thread
+def _start_user_pipeline(user_id: int | None, name: str = "pipeline-run-worker") -> bool:
+    """Start one background pipeline run for this user; False if one is already running for them."""
+    from src.orchestrator import run_pipeline
     with _pipeline_lock:
-        if _pipeline_thread and _pipeline_thread.is_alive():
-            return JSONResponse(status_code=409, content={"ok": False, "message": "Job discovery pipeline is already running"})
-
-        from src.orchestrator import run_pipeline
+        running = _pipeline_threads.get(user_id)
+        if running and running.is_alive():
+            return False
 
         def _bg_worker():
             try:
                 run_pipeline(user_id=user_id)
             except Exception as exc:
-                logging.getLogger("src.dashboard").exception("Background pipeline execution error: %s", exc)
+                logging.getLogger("src.dashboard").exception("Background pipeline error for user %s: %s", user_id, exc)
 
-        _pipeline_thread = threading.Thread(target=_bg_worker, daemon=True, name="pipeline-run-worker")
-        _pipeline_thread.start()
-        return {"ok": True, "message": "Job discovery pipeline started in background"}
+        t = threading.Thread(target=_bg_worker, daemon=True, name=f"{name}-{user_id}")
+        _pipeline_threads[user_id] = t
+        t.start()
+        return True
+
+
+@app.post("/api/pipeline/run")
+def api_pipeline_run(request: Request, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
+    from src.candidate.readiness import user_readiness
+    user = get_current_user_optional(request)
+    user_id = user.id if user else None
+    if user_id is not None:
+        readiness = user_readiness(user_id)
+        if not readiness["ready"]:
+            raise HTTPException(400, "Complete your profile before searching for jobs. Missing: " + ", ".join(readiness["missing"]))
+    if not _start_user_pipeline(user_id):
+        return JSONResponse(status_code=409, content={"ok": False, "message": "A job search is already running for your account"})
+    return {"ok": True, "message": "Job discovery pipeline started in background"}
 
 
 @app.get("/api/config")
@@ -2688,7 +2667,7 @@ def api_auth_register(request: Request, req: RegisterRequest, response: Response
         raise HTTPException(400, "Password must be at least 6 characters")
 
     from src.auth.service import hash_password, create_session_token
-    from src.storage.models import User, UserRole, CandidateProfile
+    from src.storage.models import User, UserRole
     from src.storage.plans import get_plan_by_slug
 
     with get_session() as session:
@@ -2876,7 +2855,7 @@ def api_auth_google_config():
 @limiter.limit("20/minute")
 def api_auth_google(request: Request, req: GoogleAuthRequest, response: Response):
     from src.auth.service import verify_google_id_token, create_session_token
-    from src.storage.models import User, UserRole, CandidateProfile
+    from src.storage.models import User, UserRole
 
     verified_email = None
     full_name = None
@@ -3642,7 +3621,7 @@ def api_admin_delete_user(user_id: int, request: Request):
     """Admin: permanently delete a user and all their data (cascade)."""
     from src.auth.service import require_admin
     admin = require_admin(request)
-    from src.storage.models import User, CandidateProfile, SubscriptionPayment, UserJobApplication, UserSetting, Notification
+    from src.storage.models import User, SubscriptionPayment, UserJobApplication, UserSetting, Notification
 
     if admin.id == user_id:
         raise HTTPException(400, "Cannot delete your own admin account")
@@ -3760,7 +3739,7 @@ def api_admin_get_user(user_id: int, request: Request):
     """Admin: get full details of a single user including settings and profiles."""
     from src.auth.service import require_admin
     require_admin(request)
-    from src.storage.models import User, CandidateProfile, UserSetting, UserJobApplication, SubscriptionPayment
+    from src.storage.models import User, UserSetting, UserJobApplication, SubscriptionPayment
 
     with get_session() as session:
         user = session.get(User, user_id)
@@ -4750,6 +4729,7 @@ def api_user_verify_integration(req: PortalVerifyRequest, request: Request):
 class QuickOnboardRequest(BaseModel):
     name: Optional[str] = None
     headline: Optional[str] = None
+    current_location: Optional[str] = None
     target_titles: Optional[list[str]] = None
     core_stack: Optional[list[str]] = None
     target_locations: Optional[list[str]] = None
@@ -4773,157 +4753,91 @@ class CvQuickParseRequest(BaseModel):
 
 @app.get("/api/user/setup_status")
 def api_user_get_setup_status(request: Request):
-    """Calculate the user's readiness score, missing environments, and onboarding checklist."""
+    """The signed-in user's setup checklist (shared rules: src/candidate/readiness.py) and current values."""
     from src.auth.service import get_current_user
+    from src.candidate.profile_manager import get_active_profile
+    from src.candidate.readiness import user_readiness
+    from src.candidate.domains import DOMAIN_LABELS
+    from src.storage.models import UserSetting, UserJobApplication
+    from src.storage.user_settings import clamp_apply_mode
     user = get_current_user(request)
-    from src.storage.models import UserSetting, CandidateProfile, UserJobApplication
 
     with get_session() as session:
-        # Check active or user profile
-        prof = session.scalar(
-            select(CandidateProfile)
-            .where(CandidateProfile.user_id == user.id)
-            .order_by(desc(CandidateProfile.is_active), desc(CandidateProfile.id))
-        )
-        if not prof and user.role == "admin":
-            prof = session.scalar(select(CandidateProfile).order_by(desc(CandidateProfile.is_active), desc(CandidateProfile.id)))
-
-        # Check user settings
+        prof = get_active_profile(user_id=user.id, session=session)  # empty for a new user, never someone else's
         us = session.scalar(select(UserSetting).where(UserSetting.user_id == user.id))
-
-        # Check application history for first-time status
         apps_count = session.scalar(
             select(func.count(UserJobApplication.id)).where(UserJobApplication.user_id == user.id)
         ) or 0
-
-        def _get_list(raw):
-            if not raw: return []
-            if isinstance(raw, list): return raw
-            try: return json.loads(raw)
-            except Exception: return []
-
-        titles = _get_list(prof.target_titles) if prof else []
-        stack = _get_list(prof.core_stack) if prof else []
-        locations = _get_list(prof.target_locations) if prof else []
-        has_titles = bool(titles and len(titles) > 0)
-        has_stack = bool(stack and len(stack) > 0)
-        has_resume = bool(prof and ((prof.resume_text and len(prof.resume_text.strip()) > 30) or bool(prof.resume_path)))
-
-        from src.storage.user_settings import get_user_effective_settings
-        eff = get_user_effective_settings(user.id)
-
-        effective_smtp_email = (
-            (us.sender_email.strip() if us and us.sender_email else None)
-            or eff.get("sender_email")
-            or (user.email.strip() if user and user.email else None)
-            or getattr(settings, "sender_email", "")
-            or getattr(settings, "smtp_user", "")
-        )
-        effective_smtp_pass = (
-            (us.smtp_password.strip() if us and us.smtp_password else None)
-            or eff.get("smtp_password")
-            or getattr(settings, "sender_smtp_password", "")
-            or getattr(settings, "smtp_password", "")
-        )
-
-        has_smtp_email = bool(effective_smtp_email)
-        has_smtp_pass = bool(effective_smtp_pass)
-        has_locations = bool(locations and len(locations) > 0)
-
-        # Web portal application channel readiness (LinkedIn, Indeed, Web / ATS portals)
-        has_portal_apply = bool(
-            eff.get("auto_apply_linkedin_enabled")
-            or eff.get("auto_apply_indeed_enabled")
-            or getattr(settings, "auto_apply_web_enabled", True)
-            or getattr(settings, "auto_apply_linkedin_enabled", False)
-            or getattr(settings, "auto_apply_indeed_enabled", True)
-            or (us and us.auto_apply_mode and us.auto_apply_mode != "off")
-        )
-
-        # Outbound readiness:
-        # Full outbound capability (25%) is met if:
-        # 1. User/system has valid SMTP credentials (email + password), OR
-        # 2. User has configured an outbound email + active portal auto-apply capabilities, OR
-        # 3. User configured their sender email address in settings.
-        outbound_ready = bool(
-            (has_smtp_email and has_smtp_pass)
-            or (has_smtp_email and has_portal_apply)
-            or (us and us.sender_email)
-        )
-
-        # 4 Core Pillars for Automation:
-        # 1. Target Titles (25%)
-        # 2. Tech Stack (25%)
-        # 3. Resume / CV text (25%)
-        # 4. Outbound Channel & Application Capabilities (25%)
-        score = 0
-        if has_titles: score += 25
-        if has_stack: score += 25
-        if has_resume: score += 25
-        if outbound_ready or has_smtp_email: score += 25
-
-        missing = []
-        if not has_titles:
-            missing.append({
-                "id": "titles",
-                "title": "Target Job Titles",
-                "desc": "Specify roles you want to target (e.g. Fullstack Developer, Backend Engineer)"
-            })
-        if not has_stack:
-            missing.append({
-                "id": "stack",
-                "title": "Core Tech Stack",
-                "desc": "Add your primary skills & frameworks (e.g. React, Python, Docker)"
-            })
-        if not has_resume:
-            missing.append({
-                "id": "resume",
-                "title": "CV & Resume Studio",
-                "desc": "Upload your CV PDF/DOCX or paste resume text for AI matching"
-            })
-        if not (outbound_ready or has_smtp_email):
-            missing.append({
-                "id": "smtp",
-                "title": "Outbound Email Credentials",
-                "desc": "Configure your sender email & SMTP App Password to dispatch applications"
-            })
-
-        is_first_time = (apps_count == 0 and score < 100)
+        readiness = user_readiness(user.id, session=session)
+        steps = {st["id"]: st["done"] for st in readiness["steps"]}
+        user_mode = (us.auto_apply_mode if us and us.auto_apply_mode else "draft")
 
         return {
             "ok": True,
-            "completion_percent": score,
-            "is_complete": score >= 100,
-            "is_first_time": is_first_time,
-            "is_ready_for_automation": has_titles and has_stack and (has_resume or bool(prof and prof.resume_text)),
-            "checklist": {
-                "titles": has_titles,
-                "stack": has_stack,
-                "resume": has_resume,
-                "smtp": bool(outbound_ready or has_smtp_email),
-                "locations": has_locations,
-            },
-            "missing_items": missing,
+            "completion_percent": readiness["percent"],
+            "is_complete": readiness["ready"],
+            "is_first_time": apps_count == 0 and not readiness["ready"],
+            "is_ready_for_automation": readiness["ready"],
+            "automation_enabled": readiness["automation_enabled"],
+            "steps": readiness["steps"],
+            "missing": readiness["missing"],
+            # legacy keys used by the wizard's step badges
+            "checklist": {"titles": steps["titles"], "stack": steps["skills"], "resume": steps["cv"],
+                          "smtp": steps["sender"], "locations": steps["locations"]},
+            "missing_items": [{"id": st["id"], "title": st["label"], "desc": st["help"]}
+                              for st in readiness["steps"] if st["required"] and not st["done"]],
             "profile": {
-                "name": prof.name if prof else (user.full_name or "Candidate"),
-                "headline": prof.headline if prof else "Software Engineer",
-                "target_titles": titles if titles else ["Fullstack Developer", "Backend Engineer"],
-                "core_stack": stack if stack else ["Python", "JavaScript", "React"],
-                "target_locations": locations if locations else ["Remote"],
-                "experience_years": prof.experience_years if prof else 3,
-                "resume_text": prof.resume_text if prof else "",
+                "name": prof.get("name") or user.full_name or "",
+                "headline": prof.get("headline") or "",
+                "target_titles": prof.get("target_titles") or [],
+                "core_stack": prof.get("core_stack") or [],
+                "target_locations": prof.get("target_locations") or [],
+                "current_location": prof.get("current_location") or "",
+                "experience_years": prof.get("experience_years") or 0,
+                "resume_text": prof.get("resume_text") or "",
+                "has_cv_file": bool(prof.get("resume_path")),
+                "domain": prof.get("domain") or "",
+                "domain_label": DOMAIN_LABELS.get(prof.get("domain") or "", ""),
             },
             "settings": {
-                "sender_name": (us.sender_name if us and us.sender_name else None) or eff.get("sender_name") or (user.full_name or ""),
-                "sender_email": (us.sender_email if us and us.sender_email else None) or effective_smtp_email or "",
-                "smtp_host": (us.smtp_host if us and us.smtp_host else None) or eff.get("smtp_host") or "smtp.gmail.com",
-                "smtp_port": (us.smtp_port if us and us.smtp_port else None) or eff.get("smtp_port") or 587,
-                "has_smtp_password": bool(effective_smtp_pass),
-                "alert_email": (us.alert_email if us and us.alert_email else None) or eff.get("alert_email") or (user.email or ""),
-                "min_match_score": (us.min_match_score if us and us.min_match_score is not None else None) or eff.get("min_match_score", 65),
-                "auto_apply_mode": (us.auto_apply_mode if us and us.auto_apply_mode else None) or eff.get("auto_apply_mode", "draft"),
-            }
+                "sender_name": (us.sender_name if us else None) or prof.get("name") or user.full_name or "",
+                "sender_email": (us.sender_email if us else None) or "",
+                "smtp_host": (us.smtp_host if us and us.smtp_host else None) or "smtp.gmail.com",
+                "smtp_port": (us.smtp_port if us and us.smtp_port else None) or 587,
+                "has_smtp_password": bool(us and us.smtp_password),
+                "alert_email": (us.alert_email if us and us.alert_email else None) or user.email or "",
+                "min_match_score": us.min_match_score if us and us.min_match_score is not None else settings.min_match_score,
+                "auto_apply_mode": user_mode,
+                "effective_apply_mode": clamp_apply_mode(user_mode),
+                "server_apply_mode": clamp_apply_mode(settings.auto_apply_mode, "send"),
+            },
         }
+
+
+class AutomationToggleRequest(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/user/automation")
+def api_user_set_automation(req: AutomationToggleRequest, request: Request):
+    """Switch the scheduled automation on or off for the signed-in user (on only once the profile is complete)."""
+    from src.auth.service import get_current_user
+    from src.candidate.readiness import user_readiness
+    from src.storage.models import UserSetting
+    user = get_current_user(request)
+    with get_session() as session:
+        if req.enabled:
+            readiness = user_readiness(user.id, session=session)
+            if not readiness["ready"]:
+                raise HTTPException(400, "Complete your profile first. Missing: " + ", ".join(readiness["missing"]))
+        us = session.scalar(select(UserSetting).where(UserSetting.user_id == user.id))
+        if not us:
+            us = UserSetting(user_id=user.id)
+            session.add(us)
+        us.automation_enabled = bool(req.enabled)
+        us.updated_at = datetime.now(timezone.utc)
+        session.commit()
+    return {"ok": True, "automation_enabled": bool(req.enabled)}
 
 
 @app.post("/api/user/quick_onboard")
@@ -4931,7 +4845,7 @@ def api_user_quick_onboard(req: QuickOnboardRequest, request: Request):
     """Atomic multi-step setup saver from the onboarding wizard."""
     from src.auth.service import get_current_user
     user = get_current_user(request)
-    from src.storage.models import UserSetting, CandidateProfile
+    from src.storage.models import UserSetting
 
     with get_session() as session:
         # CandidateProfile upsert
@@ -4943,26 +4857,32 @@ def api_user_quick_onboard(req: QuickOnboardRequest, request: Request):
         if not prof:
             prof = CandidateProfile(
                 user_id=user.id,
-                name=req.name or user.full_name or "My Profile",
+                name=(req.name or user.full_name or user.email.split("@")[0]).strip(),
                 is_active=True,
-                headline=req.headline or "Software Engineer",
-                target_titles=json.dumps(req.target_titles or ["Fullstack Developer"]),
-                core_stack=json.dumps(req.core_stack or ["Python", "JavaScript"]),
-                target_locations=json.dumps(req.target_locations or ["Remote"]),
-                experience_years=req.experience_years or 3,
+                headline=req.headline or "",
+                target_titles=json.dumps(req.target_titles or [], ensure_ascii=False),
+                core_stack=json.dumps(req.core_stack or [], ensure_ascii=False),
+                keywords=json.dumps([x.lower() for x in req.core_stack or []], ensure_ascii=False),
+                target_locations=json.dumps(req.target_locations or [], ensure_ascii=False),
+                experience_years=req.experience_years or 0,
                 resume_text=req.resume_text or "",
             )
             session.add(prof)
         else:
             if req.name: prof.name = req.name
-            if req.headline: prof.headline = req.headline
-            if req.target_titles is not None: prof.target_titles = json.dumps(req.target_titles)
-            if req.core_stack is not None: prof.core_stack = json.dumps(req.core_stack)
-            if req.target_locations is not None: prof.target_locations = json.dumps(req.target_locations)
+            if req.headline is not None: prof.headline = req.headline
+            if req.target_titles is not None: prof.target_titles = json.dumps(req.target_titles, ensure_ascii=False)
+            if req.core_stack is not None:
+                prof.core_stack = json.dumps(req.core_stack, ensure_ascii=False)
+                prof.keywords = json.dumps([x.lower() for x in req.core_stack], ensure_ascii=False)
+            if req.target_locations is not None: prof.target_locations = json.dumps(req.target_locations, ensure_ascii=False)
+            if req.current_location is not None: prof.current_location = req.current_location.strip()
             if req.experience_years is not None: prof.experience_years = req.experience_years
             if req.resume_text is not None: prof.resume_text = req.resume_text
             prof.is_active = True
             prof.updated_at = datetime.now(timezone.utc)
+        if req.current_location is not None:
+            prof.current_location = req.current_location.strip()
 
         # UserSetting upsert
         us = session.scalar(select(UserSetting).where(UserSetting.user_id == user.id))
@@ -4977,11 +4897,11 @@ def api_user_quick_onboard(req: QuickOnboardRequest, request: Request):
         if req.smtp_password is not None and req.smtp_password.strip(): us.smtp_password = req.smtp_password.strip()
         if req.alert_email is not None: us.alert_email = req.alert_email
         if req.min_match_score is not None: us.min_match_score = req.min_match_score
-        if req.auto_apply_mode is not None: us.auto_apply_mode = req.auto_apply_mode
+        if req.auto_apply_mode in ("off", "draft", "send"): us.auto_apply_mode = req.auto_apply_mode
         us.updated_at = datetime.now(timezone.utc)
 
         session.commit()
-        return {"ok": True, "message": "Onboarding information saved successfully! 🚀"}
+        return {"ok": True, "message": "Profile saved."}
 
 
 @app.post("/api/candidate/cv/quick_parse")
@@ -7318,24 +7238,12 @@ def n8n_webhook_notify(request: Request, body: dict = {}):
 
 @app.post("/api/webhook/n8n/trigger-pipeline")
 def n8n_trigger_pipeline(request: Request):
-    """Allow n8n to trigger a pipeline run via webhook."""
+    """Allow n8n to trigger a run for every user whose profile is ready and automation is on."""
     _verify_n8n_secret(request)
-    global _pipeline_thread
-    with _pipeline_lock:
-        if _pipeline_thread and _pipeline_thread.is_alive():
-            return JSONResponse(status_code=409, content={"ok": False, "message": "Pipeline already running"})
-
-        from src.orchestrator import run_pipeline
-
-        def _bg_worker():
-            try:
-                run_pipeline()
-            except Exception as exc:
-                logging.getLogger("src.dashboard.n8n").exception("n8n-triggered pipeline error: %s", exc)
-
-        _pipeline_thread = threading.Thread(target=_bg_worker, daemon=True, name="n8n-pipeline-worker")
-        _pipeline_thread.start()
-        return {"ok": True, "message": "Pipeline triggered by n8n", "started_at": datetime.now(timezone.utc).isoformat()}
+    from src.candidate.readiness import users_ready_for_automation
+    started = [uid for uid in users_ready_for_automation() if _start_user_pipeline(uid, "n8n-pipeline-worker")]
+    return {"ok": True, "message": f"Pipeline triggered for {len(started)} user(s)", "users": started,
+            "started_at": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/api/webhook/n8n/new-matches")
@@ -7464,7 +7372,7 @@ def n8n_system_status(request: Request):
             "total_jobs": total,
             "latest_run_status": latest_run.status if latest_run else "none",
             "latest_run_at": _aware(latest_run.started_at) if latest_run else None,
-            "pipeline_running": bool(_pipeline_thread and _pipeline_thread.is_alive()),
+            "pipeline_running": any(t.is_alive() for t in list(_pipeline_threads.values())),
         }
 
 @app.get("/", response_class=HTMLResponse)

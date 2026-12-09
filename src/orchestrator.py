@@ -5,7 +5,6 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from config.candidate_profile import CANDIDATE_PROFILE, SEARCH_MATRIX
 from config.settings import settings
 from src.ai.service import AIQuotaExceeded
 from src.alerting.email_notifier import send_email_alert
@@ -62,11 +61,13 @@ def _normalize_raw_job(raw: dict, user_id: int | None = None) -> dict:
 def _persist_new_jobs(new_jobs: list[dict], user_id: int | None = None) -> list[int]:
     """Persist new job postings, silently skipping any that already exist (dedup_hash conflict)."""
     ids: list[int] = []
+    from src.candidate.profile_manager import get_active_profile
+    owner_profile = get_active_profile(user_id=user_id) if user_id else {}
     with get_session() as session:
         for raw in new_jobs:
             try:
                 normalized = _normalize_raw_job(raw, user_id=user_id)
-                normalized["ai_relevance_score"] = relevance_score(raw)
+                normalized["ai_relevance_score"] = relevance_score(raw, owner_profile)
                 record = JobPosting(**normalized)
                 session.add(record)
                 session.flush()
@@ -146,7 +147,9 @@ def _evaluate_and_act(job_id: int, *, run_id: int | None = None, index: int = 0,
             "company_url": job.company_url,
         }
 
-        should_call, signals = visa_relocation_prefilter(job_dict)
+        from src.candidate.profile_manager import get_active_profile
+        job_profile = get_active_profile(user_id=getattr(job, "user_id", None), session=session)
+        should_call, signals = visa_relocation_prefilter(job_dict, job_profile)
         job.evaluation_attempted_at = datetime.now(timezone.utc)
         if not should_call:
             job.evaluation_status = "prefilter_skipped"
@@ -163,7 +166,6 @@ def _evaluate_and_act(job_id: int, *, run_id: int | None = None, index: int = 0,
 
         try:
             from src.candidate.profile_manager import get_active_profile
-            job_profile = get_active_profile(user_id=getattr(job, "user_id", None), session=session)
             result = evaluate_job(job_dict, profile=job_profile, session=session)
         except AIQuotaExceeded:
             job.evaluation_status = "budget_skipped"
@@ -452,8 +454,8 @@ def _evaluate_and_act(job_id: int, *, run_id: int | None = None, index: int = 0,
                         "recruiter_pitch_en": job.recruiter_pitch_en,
                         "recruiter_pitch_fr": job.recruiter_pitch_fr,
                     },
-                    candidate_name=CANDIDATE_PROFILE.get("name", "Candidate"),
-                    current_location=CANDIDATE_PROFILE.get("current_location", ""),
+                    candidate_name=(job_profile or {}).get("name") or "",
+                    current_location=(job_profile or {}).get("current_location") or "",
                 )
                 job.outreach_generated = True
             except Exception as exc:
@@ -781,9 +783,14 @@ def run_pipeline(user_id: int | None = None) -> dict:
                 if not user_id:
                     user_id = session.execute(text("SELECT id FROM users ORDER BY id ASC LIMIT 1")).scalar()
 
+    if user_id is not None:
+        from src.candidate.readiness import user_readiness
+        readiness = user_readiness(user_id)
+        if not readiness["ready"]:
+            logger.warning("Pipeline not started for user %s: profile incomplete (%s)", user_id, ", ".join(readiness["missing"]))
+            return {"error": "Complete your profile first: " + ", ".join(readiness["missing"]), "missing": readiness["missing"]}
+
     active_matrix = generate_search_matrix(active_profile) if active_profile else []
-    if not active_matrix:
-        active_matrix = list(SEARCH_MATRIX)
 
     # Gate: require at least one active profile with a search matrix before scraping
     if not active_matrix or len(active_matrix) == 0:
@@ -843,7 +850,7 @@ def run_pipeline(user_id: int | None = None) -> dict:
         # Preserve every new posting in the database, but send only the strongest
         # candidates to Ollama this run. This prevents a large scrape from exhausting
         # the daily local-model budget before the best jobs are evaluated.
-        ranked = sorted(new_jobs, key=relevance_score, reverse=True)
+        ranked = sorted(new_jobs, key=lambda j: relevance_score(j, active_profile), reverse=True)
         # Determine remaining daily quota so we evaluate enough jobs to meet the target quota
         with get_session() as s_quota:
             target_u = s_quota.get(User, user_id) if user_id else s_quota.scalar(select(User).order_by(User.id))

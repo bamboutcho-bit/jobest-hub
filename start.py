@@ -128,6 +128,8 @@ def ensure_env(reset_password: bool) -> None:
             "AUTO_APPLY_WEB_ENABLED": "false",
             "OUTBOUND_SEND_ENABLED": "false",
             "AI_PROVIDER": "heuristic",
+            # Real job descriptions from LinkedIn (slower scans, but jobs can be scored on more than their title)
+            "LINKEDIN_FETCH_DESCRIPTION": "true",
         })
         say(f"Created .env for {email}. Edit it later to add an AI key or email sending.")
     elif reset_password:

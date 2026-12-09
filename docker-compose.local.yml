@@ -1,0 +1,62 @@
+# Lightweight local setup: ONE container, SQLite, no Postgres/Ollama/RabbitMQ/Redis/n8n.
+#   docker compose -f docker-compose.local.yml up -d --build      (or double-click start-docker.bat / ./start-docker.sh)
+#   open http://localhost:8080
+# Secrets are generated on first start and kept in the "jobesthub-data" volume; no .env needed.
+# Optional .env overrides (AI keys, email sending, ADMIN_EMAIL...) are picked up if the file exists.
+# Automatic job scans every few hours:  docker compose -f docker-compose.local.yml --profile scheduler up -d
+# The full stack (Postgres, Ollama, browser, n8n) is docker-compose.yml.
+
+x-app: &app
+  image: jobesthub:local
+  build:
+    context: .
+    dockerfile: Dockerfile.microservices
+  restart: unless-stopped
+  entrypoint: ["sh", "/app/docker/local-entrypoint.sh"]
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    APP_ENVIRONMENT: production
+    DATABASE_URL: sqlite:////data/jobesthub.db
+    DASHBOARD_HOST: 0.0.0.0
+    DASHBOARD_PORT: "8080"
+    HOST_PORT: ${JOBESTHUB_PORT:-8080}
+    # Safe defaults: draft applications only; override in .env when you are ready to send.
+    AUTO_APPLY_MODE: ${AUTO_APPLY_MODE:-draft}
+    AUTO_APPLY_WEB_ENABLED: ${AUTO_APPLY_WEB_ENABLED:-false}
+    OUTBOUND_SEND_ENABLED: ${OUTBOUND_SEND_ENABLED:-false}
+    AI_PROVIDER: ${AI_PROVIDER:-heuristic}
+    LINKEDIN_FETCH_DESCRIPTION: ${LINKEDIN_FETCH_DESCRIPTION:-true}
+  volumes:
+    - jobesthub-data:/data
+    - jobesthub-uploads:/app/uploads
+    - jobesthub-drafts:/app/outreach_drafts
+    - jobesthub-candidate:/app/candidate_data
+
+services:
+  jobesthub:
+    <<: *app
+    command: ["python", "scripts/dashboard.py"]
+    ports:
+      - "127.0.0.1:${JOBESTHUB_PORT:-8080}:8080"   # only reachable from this computer
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  scheduler:
+    <<: *app
+    profiles: ["scheduler"]
+    command: ["python", "scripts/run_pipeline.py", "--loop"]
+    depends_on:
+      jobesthub:
+        condition: service_healthy
+
+volumes:
+  jobesthub-data:
+  jobesthub-uploads:
+  jobesthub-drafts:
+  jobesthub-candidate:

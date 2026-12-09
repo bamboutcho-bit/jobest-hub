@@ -24,16 +24,22 @@ from typing import Any
 # Section detection
 # --------------------------------------------------------------------------------------------
 
+from src.candidate.domains import DOMAIN_LABELS, DOMAIN_TAXONOMY, ROLE_WORDS_GENERAL, SUPPORTING_DOMAINS
+
 _SECTION_ALIASES: dict[str, tuple[str, ...]] = {
     "summary": ("summary", "profile", "professional summary", "about", "about me", "objective",
                 "career objective", "profil", "résumé", "resume", "à propos"),
     "experience": ("experience", "work experience", "professional experience", "employment",
                    "employment history", "work history", "career history", "expérience",
-                   "expériences", "expérience professionnelle", "expériences professionnelles"),
+                   "expériences", "expérience professionnelle", "expériences professionnelles",
+                   "parcours professionnel", "career", "professional background", "stages", "internships"),
     "education": ("education", "academic background", "qualifications", "formation", "formations",
                   "diplômes", "études", "education & training"),
     "skills": ("skills", "technical skills", "core skills", "key skills", "competencies",
-               "technologies", "tech stack", "compétences", "compétences techniques"),
+               "technologies", "tech stack", "compétences", "compétences techniques", "compétences clés",
+               "professional skills", "hard skills", "soft skills", "tools", "software", "outils",
+               "logiciels", "expertise", "areas of expertise", "domaines de compétence", "savoir-faire",
+               "skills & tools", "compétences professionnelles", "informatique"),
     "languages": ("languages", "language skills", "langues", "spoken languages"),
     "certifications": ("certifications", "certificates", "certification", "licenses & certifications"),
     "projects": ("projects", "personal projects", "projets"),
@@ -83,7 +89,7 @@ _ROLE_WORDS = (
     "manager", "consultant", "administrator", "specialist", "lead", "devops", "sre", "intern",
     "technician", "tester", "qa", "ingénieur", "développeur", "developpeur", "chef de projet",
     "data", "product owner", "scrum master", "cto", "head of",
-)
+) + ROLE_WORDS_GENERAL
 
 _COUNTRIES = (
     "morocco", "maroc", "france", "germany", "deutschland", "spain", "españa", "portugal", "italy",
@@ -186,7 +192,7 @@ def _experience_entries(lines: list[str], today: date) -> list[dict[str, Any]]:
         if not start or not end or end < start or start[0] < 1960:
             continue
         head = line[:m.start()].strip(" ,;|-–—()")
-        parts = [p.strip(" ,") for p in re.split(r"\s+(?:—|–|-|@|at|chez)\s+|\s*\|\s*", head, maxsplit=1) if p.strip()]
+        parts = [p.strip(" ,") for p in re.split(r"\s+(?:—|–|-|@|at|chez)\s+|\s*\|\s*|,\s+", head, maxsplit=1) if p.strip()]
         role = parts[0] if parts else head
         company = parts[1] if len(parts) > 1 else ""
         entries.append({
@@ -249,14 +255,22 @@ _LEVELS = [
 
 
 def _extract_languages(lines: list[str]) -> dict[str, str]:
+    """'Français : courant | Anglais : professionnel' or 'French (C1), English' -> {'French': 'Fluent', ...}.
+
+    The level is read from the text between a language name and the next one, so a level is never
+    borrowed from a neighbouring language.
+    """
     result: dict[str, str] = {}
     text = " ".join(lines)
-    for m in re.finditer(rf"\b({'|'.join(_LANGUAGE_NAMES)})\b\s*(?:[:\-–—(]\s*([^,;)\n]*(?:,[^,;)\n]*\))?))?", text, re.I):
+    matches = list(re.finditer(rf"(?<!\w)({'|'.join(_LANGUAGE_NAMES)})(?!\w)", text, re.I))
+    for i, m in enumerate(matches):
+        stop = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        detail = text[m.end():stop][:60].lower()
         name = _LANG_CANON.get(m.group(1).lower(), m.group(1).title())
-        detail = (m.group(2) or "").lower()
-        level = next((lvl for lvl, pat in _LEVELS if re.search(rf"\b({pat})\b", detail)), "")
-        result.setdefault(name, level or "Professional")
-    return result
+        level = next((lvl for lvl, pat in _LEVELS if re.search(rf"(?<!\w)({pat})(?!\w)", detail)), "")
+        if name not in result or (level and not result[name]):
+            result[name] = level
+    return {k: v or "Professional" for k, v in result.items()}
 
 
 # --------------------------------------------------------------------------------------------
@@ -295,12 +309,34 @@ SKILL_ALIASES = {
 }
 
 
+_ACRONYMS = {"ifrs", "gaap", "hse", "qhse", "bim", "kpi", "crm", "erp", "sap", "seo", "sem", "aml", "kyc", "gdpr",
+             "rgpd", "hris", "sirh", "pmp", "pmo", "wms", "plc", "hvac", "gpec", "fle", "fmea", "amdec", "vba",
+             "b2b", "b2c", "ux", "ui", "ms", "rh", "hr", "iso", "fi", "mm", "pms", "gcp", "s&op", "5s"}
+_SMALL_WORDS = {"de", "du", "des", "la", "le", "les", "et", "and", "of", "en", "d'", "à", "for", "the"}
+_DOMAIN_DISPLAY = {"autocad": "AutoCAD", "hubspot": "HubSpot", "solidworks": "SolidWorks", "quickbooks": "QuickBooks",
+                   "mailchimp": "Mailchimp", "wordpress": "WordPress", "powerpoint": "PowerPoint", "linkedin": "LinkedIn",
+                   "e-commerce": "E-commerce", "matlab": "MATLAB", "catia": "CATIA", "tax": "Tax", "lean": "Lean"}
+
+
 def display_skill(skill: str) -> str:
     if skill in _DISPLAY:
         return _DISPLAY[skill]
     if skill in _CASE_SENSITIVE_SKILLS:
         return _CASE_SENSITIVE_SKILLS[skill]
-    return skill.title() if len(skill) > 3 else skill.upper()
+    if skill in _DOMAIN_DISPLAY:
+        return _DOMAIN_DISPLAY[skill]
+    words = skill.split()
+    if len(words) == 1:
+        return skill.upper() if skill in _ACRONYMS or len(skill) <= 3 else skill.title()
+    out = []
+    for i, w in enumerate(words):
+        if w in _ACRONYMS:
+            out.append(w.upper())
+        elif i and w in _SMALL_WORDS:
+            out.append(w)
+        else:
+            out.append(_DOMAIN_DISPLAY.get(w, w[:1].upper() + w[1:]))
+    return " ".join(out)
 
 
 # Weighted skill prototypes, one per role (the class centroids of the classifier).
@@ -380,9 +416,46 @@ def _stated_target_roles(text: str) -> list[str]:
         chunk = m.group(0)
         for piece in re.split(r",|\bor\b|\band\b|/|\bou\b|\bet\b", chunk):
             role = _normalize_role(piece)
+            if not role:
+                # "...d'un poste de Responsable Marketing" -> "Responsable Marketing"
+                tail = re.sub(r"^.*?\b(?:poste|position|role|job|opportunit\w*)\s+(?:de|d'|as|of|en tant que)?\s*|"
+                              r"^(?:looking for|seeking|targeting|interested in|à la recherche d'?|recherche)\s+(?:an?|un|une)?\s*",
+                              "", piece.strip(), flags=re.I)
+                role = _clean_title(tail)
             if role and role not in roles:
                 roles.append(role)
     return roles
+
+
+def _clean_title(text: str) -> str:
+    """'Senior Marketing Manager (CDI)' -> 'Senior Marketing Manager'; '' if it doesn't look like a title."""
+    t = re.sub(r"\(.*?\)|\b(?:cdi|cdd|stage|internship|full[- ]time|part[- ]time|freelance)\b", " ", text, flags=re.I)
+    t = re.sub(r"\s+", " ", t).strip(" ,;:-–—|")
+    if not t or len(t) > 60 or len(t.split()) > 7 or any(ch.isdigit() for ch in t):
+        return ""
+    low = t.lower()
+    return t if any(re.search(rf"\b{re.escape(w)}\b", low) for w in _ROLE_WORDS) else ""
+
+
+_LABEL_PREFIX = re.compile(r"^\s*[\w &'’/-]{2,30}\s*:\s*")
+
+
+def _listed_skills(lines: list[str]) -> list[str]:
+    """Items of a Skills section: 'Tools: Excel, SAP • Negotiation' -> ['Excel', 'SAP', 'Negotiation']."""
+    items: list[str] = []
+    for line in lines:
+        line = re.sub(r"\([^)]*\)?", " ", _LABEL_PREFIX.sub("", line))
+        for raw in re.split(r"\s*(?:[,;•|·▪●◦]|\s-\s|\s–\s)\s*", line):
+            item = raw.strip(" .:-–*()")
+            words = item.split()
+            if not (2 <= len(item) <= 40 and 1 <= len(words) <= 4):
+                continue
+            if re.search(r"\d{3,}|@|https?://", item) or re.fullmatch(r"[\W\d]+", item):
+                continue
+            if item.lower() in {"and", "et", "or", "ou", "etc", "skills", "tools", "languages", "compétences"}:
+                continue
+            items.append(item[0].upper() + item[1:] if item.islower() else item)
+    return items[:30]
 
 
 # --------------------------------------------------------------------------------------------
@@ -424,7 +497,9 @@ def parse_cv(text: str, taxonomy: dict[str, list[str]], today: date | None = Non
     used_text = "\n".join(exp_lines + sections.get("projects", []))
     categorized: dict[str, list[str]] = {}
     weights: dict[str, float] = {}
-    for category, skills in taxonomy.items():
+    domain_weight: dict[str, float] = {}
+    category_domain = {c: "tech" for c in taxonomy} | {c: c for c in DOMAIN_TAXONOMY}
+    for category, skills in {**taxonomy, **DOMAIN_TAXONOMY}.items():
         for skill in skills:
             if skill in _CASE_SENSITIVE_SKILLS:
                 hits = len(re.findall(rf"(?<![\w+#./-]){re.escape(_CASE_SENSITIVE_SKILLS[skill])}(?![\w+#])", full))
@@ -438,10 +513,29 @@ def parse_cv(text: str, taxonomy: dict[str, list[str]], today: date | None = Non
             w = 1.0 + math.log(hits) + (0.5 if used else 0.0)
             skill = SKILL_ALIASES.get(skill, skill)
             weights[skill] = max(weights.get(skill, 0.0), round(w, 3))
+            dom = category_domain[category]
+            domain_weight[dom] = domain_weight.get(dom, 0.0) + w
             disp = display_skill(skill)
             if disp not in categorized.setdefault(category, []):
                 categorized[category].append(disp)
     categorized = {k: v for k, v in categorized.items() if v}
+
+    # Skills the candidate lists themselves (any profession), even if no taxonomy knows them.
+    known = {display_skill(k).lower() for k in weights}
+    listed: list[str] = []
+    for item in _listed_skills(sections.get("skills", [])):
+        key = item.lower()
+        if key in known or key in (s.lower() for s in listed):
+            continue
+        listed.append(item)
+        weights[key] = max(weights.get(key, 0.0), 1.5)
+        _DISPLAY.setdefault(key, item)
+    if listed:
+        categorized.setdefault("listed", []).extend(listed)
+
+    # The profession: the domain carrying the most skill weight (generic office/PM skills only as a last resort)
+    core = {d: w for d, w in domain_weight.items() if d not in SUPPORTING_DOMAINS}
+    domain = max(core or domain_weight, key=(core or domain_weight).get) if domain_weight else ""
 
     ranked = sorted(weights.items(), key=lambda kv: (-kv[1], kv[0]))
     top_skills = [display_skill(k) for k, _ in ranked[:20]]
@@ -453,7 +547,15 @@ def parse_cv(text: str, taxonomy: dict[str, list[str]], today: date | None = Non
         role = _normalize_role(candidate or "")
         if role and role not in held:
             held.append(role)
-    predicted = predict_roles(weights)
+    # Titles we can't map to a known software role are kept as the candidate wrote them.
+    for candidate in [title] + [e["role"] for e in entries]:
+        cleaned = _clean_title(candidate or "")
+        if cleaned and not _normalize_role(cleaned) and cleaned.lower() not in (h.lower() for h in held):
+            held.append(cleaned)
+    # An experienced candidate doesn't target the junior / intern roles they started in.
+    if experience_years >= 3:
+        held = [h for h in held if not re.search(r"\b(junior|jr\.?|intern|trainee|stagiaire|apprenti|débutant)\b", h, re.I)]
+    predicted = predict_roles(weights) if domain in ("tech", "") else []
     target_roles: list[str] = []
     for role in stated + held + [r for r, _ in predicted]:
         if role not in target_roles:
@@ -510,4 +612,6 @@ def parse_cv(text: str, taxonomy: dict[str, list[str]], today: date | None = Non
         "languages": _extract_languages(sections.get("languages", [])),
         "target_locations": target_locations,
         "summary": summary,
+        "domain": domain,
+        "domain_label": DOMAIN_LABELS.get(domain, ""),
     }

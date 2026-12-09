@@ -1961,6 +1961,15 @@
       border-color: rgba(168, 85, 247, 0.4);
       transform: translateY(-2px);
     }
+    .onb-label {
+      font-size: 11px; color: var(--text-muted); display: block; margin-bottom: 4px; font-weight: 600;
+    }
+    .onb-check-row {
+      display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: rgba(255,255,255,0.02); font-size: 12px;
+    }
+    .onb-check-row.done { border-color: rgba(16,185,129,0.35); }
+    .onb-check-row .why { color: var(--text-muted); font-size: 11px; }
     .onb-guide-box {
       background: rgba(13, 21, 39, 0.7);
       border: 1px solid rgba(56, 189, 248, 0.25);

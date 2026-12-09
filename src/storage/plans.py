@@ -275,7 +275,7 @@ def seed_default_plans_and_gateways(session) -> None:
                 "config": {
                     "cih_rib": settings.payment_cih_rib or "230 780 0000000000000000 00",
                     "attijari_rib": settings.payment_attijari_rib or "007 780 0000000000000000 00",
-                    "cashplus_info": settings.payment_cashplus_info or "Hamza Oukhouya (Casablanca, Morocco)",
+                    "cashplus_info": settings.payment_cashplus_info or "",
                 },
                 "instructions": "Virement bancaire instantané au Maroc (CIH Bank, Attijariwafa Bank) ou versement physique en agence CashPlus / Wafacash.",
                 "sort_order": 8,
