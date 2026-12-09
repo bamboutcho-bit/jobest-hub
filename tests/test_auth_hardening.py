@@ -179,3 +179,37 @@ def test_portal_cookie_never_borrowed_from_another_account(monkeypatch):
     assert _owner_session_cookie(user_id, {}, own, "linkedin_cookie", "LINKEDIN_COOKIE", "OPERATOR_COOKIE_VALUE") == "USER_COOKIE"
     # The operator (admin) still gets the .env cookie.
     assert _owner_session_cookie(admin_id, {}, effective, "linkedin_cookie", "LINKEDIN_COOKIE", "OPERATOR_COOKIE_VALUE") == "OPERATOR_COOKIE_VALUE"
+
+
+# --- 4. Server-side logout -------------------------------------------------------------------
+
+@pytest.mark.parametrize("method,path", [("post", "/api/auth/logout"), ("get", "/api/auth/logout"), ("get", "/logout")])
+def test_logout_revokes_token_everywhere(method, path):
+    user_id, email = _make_user()
+    token = create_session_token(user_id, email, UserRole.USER.value)
+    bearer = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app, follow_redirects=False)
+    assert client.get("/api/auth/me", headers=bearer).status_code == 200
+
+    client.cookies.set("session_token", token)
+    getattr(client, method)(path)
+
+    # A copy of the token kept elsewhere (stolen cookie, script, other tab) no longer works.
+    fresh = TestClient(app)
+    assert fresh.get("/api/auth/me", headers=bearer).status_code == 401
+    fresh.cookies.set("session_token", token)
+    assert fresh.get("/api/auth/me").status_code == 401
+
+
+def test_logout_only_revokes_that_session():
+    user_id, email = _make_user()
+    phone = create_session_token(user_id, email, UserRole.USER.value)
+    laptop = create_session_token(user_id, email, UserRole.USER.value)
+    TestClient(app).post("/api/auth/logout", headers={"Authorization": f"Bearer {phone}"})
+    assert TestClient(app).get("/api/auth/me", headers={"Authorization": f"Bearer {laptop}"}).status_code == 200
+
+
+def test_tampered_token_cannot_be_used_to_revoke():
+    from src.auth.service import revoke_session_token
+    assert revoke_session_token("not-a-token") is False
+    assert revoke_session_token(None) is False

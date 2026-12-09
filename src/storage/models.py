@@ -626,3 +626,14 @@ class PaymentGatewayConfig(Base):
 
 
 
+
+
+class RevokedSession(Base):
+    """Session tokens invalidated on the server (logout). Rows are kept until the token would have expired."""
+    __tablename__ = "revoked_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    jti = Column(String(64), nullable=False, unique=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    revoked_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

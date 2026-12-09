@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from config.settings import settings
 from src.storage.db import get_session
-from src.storage.models import User, UserRole
+from src.storage.models import RevokedSession, User, UserRole
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +114,8 @@ def create_session_token(user_id: int, email: str, role: str) -> str:
     return f"{payload_b64}.{sig_b64}"
 
 
-def decode_session_token(token: str) -> Optional[dict[str, Any]]:
-    """Decode and cryptographically verify a session token. Returns payload dict or None if invalid/expired."""
+def _verify_token_signature(token: str) -> Optional[dict[str, Any]]:
+    """Check signature and expiry only. Returns the payload, or None if invalid/expired."""
     if not token or "." not in token:
         return None
     try:
@@ -133,6 +133,65 @@ def decode_session_token(token: str) -> Optional[dict[str, Any]]:
     except Exception as exc:
         logger.debug("Token decode error: %s", exc)
         return None
+
+
+def _is_revoked(jti: str) -> bool:
+    with get_session() as session:
+        return session.scalar(select(RevokedSession.id).where(RevokedSession.jti == jti)) is not None
+
+
+def decode_session_token(token: str) -> Optional[dict[str, Any]]:
+    """Decode and cryptographically verify a session token.
+
+    Returns the payload, or None if the token is invalid, expired or was revoked by a logout.
+    """
+    payload = _verify_token_signature(token)
+    if not payload:
+        return None
+    jti = payload.get("rnd")
+    if not jti:
+        return None  # every token we issue carries an id; without one it cannot be revoked
+    try:
+        if _is_revoked(jti):
+            return None
+    except Exception as exc:
+        # Fail closed: if we cannot tell whether the session was revoked, do not accept it.
+        logger.warning("Could not check session revocation: %s", exc)
+        return None
+    return payload
+
+
+def revoke_session_token(token: str | None) -> bool:
+    """Invalidate a session token on the server so it stops working everywhere, even if a copy was kept.
+
+    Returns True if a valid token was revoked. Invalid or expired tokens are ignored.
+    """
+    payload = _verify_token_signature(token or "")
+    if not payload or not payload.get("rnd"):
+        return False
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    with get_session() as session:
+        # Housekeeping: drop rows for tokens that have expired anyway.
+        session.query(RevokedSession).filter(RevokedSession.expires_at < now.replace(tzinfo=None)).delete(
+            synchronize_session=False
+        )
+        if not session.scalar(select(RevokedSession.id).where(RevokedSession.jti == payload["rnd"])):
+            session.add(RevokedSession(
+                jti=payload["rnd"],
+                user_id=payload.get("uid"),
+                expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc).replace(tzinfo=None),
+            ))
+        session.commit()
+    return True
+
+
+def session_token_from_request(request: Request) -> Optional[str]:
+    """The session token a request carries, from the Authorization: Bearer header or the session cookie."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header[7:].strip() or None
+    return request.cookies.get("session_token") or None
 
 
 def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:

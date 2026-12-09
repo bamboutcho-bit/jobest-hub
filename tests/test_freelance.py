@@ -150,7 +150,7 @@ class TestDashboardUI:
         template_file = Path("src/dashboard/templates/dashboard.html")
         assert template_file.exists()
         content = template_file.read_text(encoding="utf-8")
-        assert "AutoHunt Pro" in content
+        assert "JoBestHub" in content
         assert "kanbanBoard" in content
         assert "leadModal" in content
         assert "jobModal" in content
@@ -159,6 +159,6 @@ class TestDashboardUI:
     def test_render_template_replaces_default_tab(self):
         from src.dashboard.app import _render_template
         html_jobs = _render_template("jobs")
-        assert "AutoHunt Pro" in html_jobs
+        assert "JoBestHub" in html_jobs
         html_freelance = _render_template("freelance")
-        assert "AutoHunt Pro" in html_freelance
+        assert "JoBestHub" in html_freelance

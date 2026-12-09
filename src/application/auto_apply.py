@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import smtplib
+from typing import Any
 from email.message import EmailMessage
 from email.utils import make_msgid
 from pathlib import Path

@@ -923,8 +923,9 @@ async def api_upload_job_screenshot(job_id: int, request: Request, _: bool = Dep
         job.application_screenshot_path = str(path)
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -1005,8 +1006,9 @@ def update_stage(job_id: int, payload: StageUpdate, request: Request, _: bool = 
                 logging.getLogger("src.dashboard").debug("Failed to send stage change Telegram alert: %s", e)
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -1075,8 +1077,9 @@ def record_job_application(job_id: int, payload: RecordApplicationPayload, reque
 
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(uid)
+        invalidate_outbound_cache(uid)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -1165,6 +1168,9 @@ def record_external_outreach(payload: RecordExternalOutreachPayload, request: Re
             user_app.status = payload.status or "submitted"
 
         session.commit()
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
+        invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         return {"ok": True, "job_id": job.id, "channel": channel}
 
 
@@ -3014,9 +3020,19 @@ def api_auth_me(request: Request):
         }
 
 
+def _revoke_request_session(request: Request) -> None:
+    """Invalidate the caller's session token server-side, so a copied cookie or Bearer token stops working."""
+    from src.auth.service import revoke_session_token, session_token_from_request
+    try:
+        revoke_session_token(session_token_from_request(request))
+    except Exception as exc:
+        logger.error("Failed to revoke session token on logout: %s", exc)
+
+
 @app.post("/api/auth/logout")
 @app.get("/api/auth/logout")
-def api_auth_logout(response: Response):
+def api_auth_logout(request: Request, response: Response):
+    _revoke_request_session(request)
     response.delete_cookie(key="session_token", path="/")
     response.delete_cookie(key="session_token")
     response.set_cookie(
@@ -3040,8 +3056,9 @@ def api_auth_logout(response: Response):
 
 
 @app.get("/logout")
-def logout_redirect():
+def logout_redirect(request: Request):
     from fastapi.responses import RedirectResponse
+    _revoke_request_session(request)
     resp = RedirectResponse(url="/?logged_out=1", status_code=302)
     resp.delete_cookie(key="session_token", path="/")
     resp.delete_cookie(key="session_token")
