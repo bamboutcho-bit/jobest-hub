@@ -116,6 +116,18 @@ def _can_write_owned(user, owner_id: int | None) -> bool:
     return _is_admin(user) or (owner_id is not None and owner_id == user.id)
 
 
+def _owned_job(session, job_id, request: Request, *, write: bool = False) -> JobPosting:
+    """Load a job the current user may see (write=True: may change). Other people's jobs look like they don't exist."""
+    from src.auth.service import get_current_user_optional
+    user = get_current_user_optional(request)
+    job = session.get(JobPosting, int(job_id)) if job_id else None
+    allowed = job is not None and user is not None and (
+        _can_write_owned(user, job.user_id) if write else _can_read_owned(user, job.user_id))
+    if not allowed:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
 def _aware(value: datetime | None) -> str | None:
     if not value:
         return None
@@ -953,9 +965,7 @@ def update_stage(job_id: int, payload: StageUpdate, request: Request, _: bool = 
     except ValueError:
         raise HTTPException(400, "Invalid stage")
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
+        job = _owned_job(session, job_id, request, write=True)
         prev_stage = job.pipeline_stage
         job.pipeline_stage = stage
 
@@ -1035,9 +1045,7 @@ def record_job_application(job_id: int, payload: RecordApplicationPayload, reque
     from src.storage.models import UserJobApplication
     channel = (payload.channel or "linkedin").strip().lower()
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
+        job = _owned_job(session, job_id, request, write=True)
 
         job.pipeline_stage = PipelineStage.APPLIED
         job.application_method = channel
@@ -1112,7 +1120,7 @@ def record_external_outreach(payload: RecordExternalOutreachPayload, request: Re
     with get_session() as session:
         job = None
         if payload.job_id:
-            job = session.get(JobPosting, payload.job_id)
+            job = _owned_job(session, payload.job_id, request, write=True)
 
         app_date = datetime.now(timezone.utc)
         if payload.applied_at:
@@ -1954,9 +1962,7 @@ def api_resend_application(request: Request, payload: dict, _: bool = Depends(_a
 
     user = get_current_user_optional(request)
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, f"Job {job_id} not found")
+        job = _owned_job(session, job_id, request, write=True)
 
         active_profile = get_active_profile(user_id=getattr(job, "user_id", None) or getattr(user, "id", None), session=session)
         job_dict = {
@@ -2458,9 +2464,7 @@ def api_job_ml_match(job_id: int, request: Request, _: bool = Depends(_auth)):
     profile = get_active_profile(user_id=uid)
 
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, "Job not found")
+        job = _owned_job(session, job_id, request)
         job_dict = _job_dict(job)
 
     resume_path = resolve_user_resume_path(user_id=uid, profile=profile, auto_generate=True)
@@ -2490,9 +2494,7 @@ def api_preview_job_motivation_letter(job_id: int, request: Request, _: bool = D
     profile = get_active_profile(user_id=uid)
 
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, "Job posting not found")
+        job = _owned_job(session, job_id, request)
         job_dict = _job_dict(job)
 
     letter_data = build_company_motivation_letter_text(job_dict, profile=profile)
@@ -2512,9 +2514,7 @@ def api_download_job_motivation_letter(job_id: int, request: Request, _: bool = 
     profile = get_active_profile(user_id=uid)
 
     with get_session() as session:
-        job = session.get(JobPosting, job_id)
-        if not job:
-            raise HTTPException(404, "Job posting not found")
+        job = _owned_job(session, job_id, request)
         job_dict = _job_dict(job)
 
     is_fr = is_french_job(job_dict)
@@ -6459,13 +6459,17 @@ async def api_n8n_notify(request: Request, _: bool = Depends(_verify_n8n_secret)
 
 
 @app.post("/api/actions/check_inbox")
-def api_action_check_inbox(_: bool = Depends(_auth)):
+def api_action_check_inbox(request: Request, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
     from src.inbox.inbox_monitor import check_inbox_once
+    user = get_current_user_optional(request)
     try:
-        summary = check_inbox_once()
+        # Admins check every mailbox; everyone else only their own
+        summary = check_inbox_once(user_id=None if _is_admin(user) else getattr(user, "id", -1))
         return {"ok": True, "summary": summary}
     except Exception as exc:
-        return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)})
+        logger.exception("Inbox check failed")
+        return JSONResponse(status_code=500, content={"ok": False, "error": "Inbox check failed. Check your email settings."})
 
 
 @app.get("/api/export/jobs.csv")

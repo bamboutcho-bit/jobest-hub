@@ -15,13 +15,16 @@ Télécharge l'appli : sur cette page GitHub, clique sur **Code → Download ZIP
 - **Windows :** double-clique sur `start.bat`
 - **Mac / Linux :** ouvre un terminal dans le dossier et tape `./start.sh`
 
-La première fois, l'installation prend quelques minutes, puis l'appli s'ouvre toute seule dans ton navigateur. Pour l'arrêter, ferme la fenêtre du terminal. Pour la relancer, refais la même chose.
+La première fois, l'appli te demande un **e-mail et un mot de passe** : ce sera ton compte, garde-les bien. L'installation prend ensuite quelques minutes, puis l'appli s'ouvre toute seule dans ton navigateur.
+
+Mot de passe oublié ? Relance avec `start.bat --reset-password` (Windows) ou `./start.sh --reset-password` (Mac/Linux). Pour l'arrêter, ferme la fenêtre du terminal. Pour la relancer, refais la même chose.
 
 **Avec Docker :** lance `start-docker.bat` (Windows) ou `./start-docker.sh` (Mac/Linux), puis ouvre http://localhost:8080. Pour l'arrêter : `start-docker.bat stop` ou `./start-docker.sh stop`.
 
 ## 3. Créer ton profil (5 minutes)
 
-1. Clique sur **Create account** (créer un compte) avec ton nom, ton e-mail et un mot de passe.
+1. **Connecte-toi** (*Sign in*) avec l'e-mail et le mot de passe que tu as choisis au premier lancement : ton compte est déjà créé.
+   Avec **Docker**, clique plutôt sur **Create account** (créer un compte) avec ton nom, ton e-mail et un mot de passe.
 2. Une fenêtre de configuration s'ouvre. **Dépose ton CV** (PDF ou Word) : ton profil se remplit automatiquement (postes, compétences, langues, expérience).
 3. Vérifie les **postes recherchés**, **où tu veux travailler**, **où tu habites** et tes **compétences**. Corrige si besoin.
 4. L'e-mail d'envoi est **facultatif**. Sans lui, les candidatures sont préparées en **brouillon** et tu les envoies toi-même. Pour que l'appli les envoie elle-même, voir [Activer l'envoi des e-mails](#5-activer-lenvoi-des-e-mails-facultatif).

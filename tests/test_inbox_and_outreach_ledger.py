@@ -31,18 +31,21 @@ from src.dashboard.app import (
 from src.application.auto_apply import apply_to_job
 
 
-def _make_dummy_request(path: str = "/api/inbox", query_string: str = "", user_id: int | None = None) -> Request:
+def _make_dummy_request(path: str = "/api/inbox", query_string: str = "", user_id: int | None = None, user=None) -> Request:
+    headers = [(b"host", b"testserver")]
+    if user is not None:
+        # Signed in as this user, the same way the browser is (Bearer session token)
+        from src.auth.service import create_session_token
+        token = create_session_token(user.id, user.email, getattr(user.role, "value", user.role))
+        headers.append((b"authorization", f"Bearer {token}".encode()))
     scope = {
         "type": "http",
         "method": "GET",
         "path": path,
         "query_string": query_string.encode(),
-        "headers": [(b"host", b"testserver")],
+        "headers": headers,
     }
-    req = Request(scope)
-    if user_id:
-        req.state.current_user = None  # mock if needed
-    return req
+    return Request(scope)
 
 
 def test_inbox_enriched_and_stats():
@@ -259,8 +262,7 @@ def test_specify_application_and_external_outreach_tracking():
         session.add(job1)
         session.commit()
 
-        req = _make_dummy_request(path=f"/api/jobs/{job1.id}/record_application")
-        req.state.current_user = user
+        req = _make_dummy_request(path=f"/api/jobs/{job1.id}/record_application", user=user)
 
         payload_linkedin = RecordApplicationPayload(
             channel="linkedin",
@@ -281,8 +283,7 @@ def test_specify_application_and_external_outreach_tracking():
             assert "Easy Apply" in (j_updated.interview_notes or "")
 
         # 2. Record external application made via Indeed
-        req_ext = _make_dummy_request(path="/api/outbound/record_external")
-        req_ext.state.current_user = user
+        req_ext = _make_dummy_request(path="/api/outbound/record_external", user=user)
 
         payload_indeed = RecordExternalOutreachPayload(
             company="Revolut",
@@ -365,8 +366,7 @@ def test_linkedin_and_indeed_filters_isolation():
         session.commit()
 
         # Query LinkedIn filter
-        req_li = _make_dummy_request(path="/api/outbound", query_string="status_filter=linkedin")
-        req_li.state.current_user = user
+        req_li = _make_dummy_request(path="/api/outbound", query_string="status_filter=linkedin", user=user)
         records_li = api_outbound(req_li, limit=50)
 
         li_ids = [r["job_id"] for r in records_li]
@@ -375,8 +375,7 @@ def test_linkedin_and_indeed_filters_isolation():
         assert job_unapplied.id not in li_ids, "Unapplied discovered job must NOT appear in Outreach Ledger"
 
         # Query Indeed filter
-        req_in = _make_dummy_request(path="/api/outbound", query_string="status_filter=indeed")
-        req_in.state.current_user = user
+        req_in = _make_dummy_request(path="/api/outbound", query_string="status_filter=indeed", user=user)
         records_in = api_outbound(req_in, limit=50)
 
         in_ids = [r["job_id"] for r in records_in]

@@ -240,3 +240,65 @@ def test_ranking_uses_each_jobs_owner_not_the_global_profile():
     job = {"title": "Chief Accountant", "raw_description": "IFRS consolidation and payroll", "location": "Casablanca"}
     dev = {"target_titles": ["Python Developer"], "core_stack": ["Python", "Django"], "keywords": ["python"]}
     assert relevance_score(job, ACCOUNTANT_PROFILE) > relevance_score(job, dev)
+
+
+# ---------------------------------------------------------------- one person can't touch another's jobs
+
+def _job_for(uid: int) -> int:
+    from src.storage.models import JobPosting
+    with get_session() as s:
+        j = JobPosting(user_id=uid, title="Private Job", company="PrivateCo", location="Rabat",
+                       dedup_hash=secrets.token_hex(16), source_site="test", job_url="https://example.com/p")
+        s.add(j); s.commit(); return j.id
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("PATCH", "/api/jobs/{id}/stage", {"stage": "applied"}),
+    ("POST", "/api/jobs/{id}/record_application", {"channel": "email"}),
+    ("GET", "/api/jobs/{id}/ml_match", None),
+    ("GET", "/api/jobs/{id}/motivation_letter/preview", None),
+    ("GET", "/api/jobs/{id}/motivation_letter/download", None),
+    ("POST", "/api/actions/resend_application", "job"),
+])
+def test_other_peoples_jobs_are_invisible(method, path, body):
+    from src.storage.models import JobPosting
+    owner, _ = _new_user()
+    _, other = _new_user()
+    job_id = _job_for(owner)
+    if body == "job":
+        body = {"job_id": job_id}
+    r = other.request(method, path.replace("{id}", str(job_id)), json=body)
+    assert r.status_code == 404
+    with get_session() as s:
+        assert s.get(JobPosting, job_id).pipeline_stage.value == "discovered"
+
+
+def test_owner_can_still_update_their_job():
+    owner_id, owner = _new_user()
+    job_id = _job_for(owner_id)
+    assert owner.patch(f"/api/jobs/{job_id}/stage", json={"stage": "applied"}).status_code == 200
+
+
+def test_inbox_check_only_reads_the_callers_mailbox(monkeypatch):
+    from src.inbox import inbox_monitor
+    opened = []
+    monkeypatch.setattr(inbox_monitor, "_fetch_unseen_messages", lambda **kw: opened.append(kw.get("user") or "SERVER") or [])
+    uid, client = _new_user()
+    other_id, _ = _new_user()
+    with get_session() as s:
+        for u, mail in ((uid, "me@example.com"), (other_id, "other@example.com")):
+            st = s.query(UserSetting).filter_by(user_id=u).first() or UserSetting(user_id=u)
+            st.sender_email, st.imap_password = mail, "app-pass"
+            s.add(st)
+        s.commit()
+    assert client.post("/api/actions/check_inbox").status_code == 200
+    assert opened == ["me@example.com"]
+
+
+def test_free_scorer_scores_every_new_job(monkeypatch):
+    from src.ai.service import AIService
+    monkeypatch.setattr(settings, "ai_provider", "heuristic")
+    monkeypatch.setattr(settings, "ai_fallback_providers", "heuristic")
+    assert AIService.uses_paid_or_remote_ai() is False
+    monkeypatch.setattr(settings, "ai_provider", "ollama")
+    assert AIService.uses_paid_or_remote_ai() is True

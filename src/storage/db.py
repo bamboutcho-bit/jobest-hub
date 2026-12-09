@@ -27,23 +27,66 @@ def _is_db_reachable(url: str) -> bool:
     except Exception:
         return False
 
-_target_url = settings.database_url if _is_db_reachable(settings.database_url) else "sqlite:///./jobsearch_local.db"
+_FALLBACK_SQLITE = "sqlite:///./jobsearch_local.db"
+
+
+def _is_production() -> bool:
+    return (settings.app_environment or "").strip().lower() == "production"
+
+
+def _wait_for_db(url: str) -> bool:
+    """Production waits up to DB_WAIT_SECONDS (default 60) for the database server, e.g. Postgres starting in Docker."""
+    import os
+    import time
+    deadline = time.monotonic() + (int(os.environ.get("DB_WAIT_SECONDS", "60")) if _is_production() else 0)
+    while True:
+        if _is_db_reachable(url):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(2)
+
+
+def _sqlite_engine(url: str = _FALLBACK_SQLITE):
+    return create_engine(url, pool_pre_ping=True, connect_args={"check_same_thread": False, "timeout": 30})
+
+
+def _no_silent_fallback(exc: Exception | None = None) -> None:
+    """Switching to an empty local file would hide everyone's data and split new data across two databases."""
+    import logging
+    msg = (f"Database at {_redacted(settings.database_url)} is unreachable"
+           + (f" ({exc})" if exc else "") + ".")
+    if _is_production():
+        raise RuntimeError(msg + " Start the database (or fix DATABASE_URL) and restart the app.")
+    logging.getLogger("src.storage.db").warning("%s Development mode: using local SQLite file jobsearch_local.db instead.", msg)
+
+
+def _redacted(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+        return url.replace(parsed.password, "***") if parsed.password else url
+    except Exception:
+        return "DATABASE_URL"
+
+
+if _wait_for_db(settings.database_url):
+    _target_url = settings.database_url
+else:
+    _no_silent_fallback()
+    _target_url = _FALLBACK_SQLITE
 
 try:
-    _engine = create_engine(
-        _target_url,
-        pool_pre_ping=True,
-        connect_args={"check_same_thread": False, "timeout": 30} if _target_url.startswith("sqlite") else {"connect_timeout": 2},
-    )
-    if not _target_url.startswith("sqlite"):
+    if _target_url.startswith("sqlite"):
+        _engine = _sqlite_engine(_target_url)
+    else:
+        _engine = create_engine(_target_url, pool_pre_ping=True, connect_args={"connect_timeout": 2})
         with _engine.connect() as _test_conn:
             _engine.dialect.initialize(_test_conn)
-except Exception:
-    _engine = create_engine(
-        "sqlite:///./jobsearch_local.db",
-        pool_pre_ping=True,
-        connect_args={"check_same_thread": False, "timeout": 30},
-    )
+except Exception as _db_exc:
+    if _target_url.startswith("sqlite"):
+        raise
+    _no_silent_fallback(_db_exc)
+    _engine = _sqlite_engine()
 _SessionLocal = sessionmaker(bind=_engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
@@ -174,19 +217,11 @@ def init_db() -> None:
     global _engine, _SessionLocal, _db_initialized
     if not str(_engine.url).startswith("sqlite"):
         try:
-            with _engine.connect() as conn:
+            with _engine.connect():
                 pass
         except Exception as exc:
-            import logging
-            logging.getLogger("src.storage.db").warning(
-                "PostgreSQL server unreachable (%s). Falling back to local SQLite database (jobsearch_local.db).",
-                exc,
-            )
-            _engine = create_engine(
-                "sqlite:///jobsearch_local.db",
-                pool_pre_ping=True,
-                connect_args={"check_same_thread": False, "timeout": 30},
-            )
+            _no_silent_fallback(exc)
+            _engine = _sqlite_engine("sqlite:///jobsearch_local.db")
             _SessionLocal = sessionmaker(bind=_engine, autoflush=False, autocommit=False)
     if "sqlite" in str(_engine.url):
         with _engine.connect() as conn:

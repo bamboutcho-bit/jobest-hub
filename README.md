@@ -294,7 +294,7 @@ Next time, just start it again; it opens in seconds. Press **Ctrl+C** in the ter
 
 ### First steps for each person
 
-Everyone creates their own account (**Sign up**); profiles, CVs, settings and email accounts are private to each account.
+With `start.sh` / `start.bat`, the email and password you choose on first start are your account: just **Sign in**. With Docker, or for other people on the same installation, use **Sign up**. Profiles, CVs, settings and email accounts are private to each account.
 
 1. A setup window opens on first login. **Upload your CV**: the profile is filled in for any profession (software, finance, marketing, engineering, healthcare, HR, sales, legal, teaching...) in English or French.
 2. Check the job titles you want, where you want to work, where you live, and your key skills.
