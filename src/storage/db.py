@@ -131,6 +131,10 @@ def _additive_migrations() -> None:
             "degree_level": "VARCHAR(60) DEFAULT 'bachelor'",
             "target_experience_level": "VARCHAR(40) DEFAULT 'entry'",
             "user_id": "INTEGER",
+            "domain": "VARCHAR(60)",
+        },
+        "user_settings": {
+            "automation_enabled": "BOOLEAN DEFAULT FALSE",
         },
         "support_messages": {
             "user_id": "INTEGER",
@@ -158,6 +162,9 @@ def _additive_migrations() -> None:
             for name, ddl in columns.items():
                 if name not in existing:
                     conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
+                    if (table, name) == ("user_settings", "automation_enabled"):
+                        # Accounts that existed before this switch keep running as they did.
+                        conn.execute(text("UPDATE user_settings SET automation_enabled = TRUE"))
 
 
 _db_initialized = False
@@ -204,7 +211,10 @@ def _seed_default_admin() -> None:
         from src.storage.models import User, UserRole
         from src.auth.service import hash_password
         admin_email = (settings.admin_email or "admin@autohunt.internal").strip().lower()
-        admin_password = settings.admin_password or settings.dashboard_password or "changeme"
+        admin_password = settings.admin_password or settings.dashboard_password
+        if not admin_password:
+            # Never create an admin with a guessable password; set ADMIN_PASSWORD to get one.
+            return
         with _SessionLocal() as session:
             # Look up by email first
             admin_user = session.query(User).filter(User.email == admin_email).first()

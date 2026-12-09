@@ -98,41 +98,13 @@ def sanitize_application_text(text: str, sender: str, company: str, title: str, 
 
 
 def _default_french_application(company: str, title: str, sender: str, profile: dict | None = None) -> str:
-    company_name = company or "l'entreprise"
-    role_name = title or "Poste"
-    core_stack = (profile.get("core_stack") if profile else None) or ["Java", "Spring Boot", "React", "PostgreSQL", "Docker"]
-    headline = (profile.get("headline") if profile else None) or f"spécialiste {role_name}"
-    stack_desc = ", ".join(core_stack[:4]) if core_stack else "les technologies logicielles modernes"
-    return (
-        f"Bonjour l'équipe recrutement de {company_name},\n\n"
-        f"Je me permets de vous soumettre ma candidature pour le poste de {role_name} au sein de {company_name}.\n\n"
-        f"Fort d'une solide expertise technique en {headline.lower()} et maîtrisant notamment {stack_desc}, "
-        f"je conçois et déploie des solutions fiables, performantes et évolutives. "
-        f"La lecture de votre offre confirme que mon profil et ma rigueur correspondent aux enjeux de votre équipe.\n\n"
-        f"Vous trouverez ci-joint mon CV détaillé ainsi que ma lettre de motivation dédiée au format Word (.docx) retraçant mes réalisations. "
-        f"Je serais ravi de convenir d'un entretien pour échanger plus en détail sur vos projets.\n\n"
-        f"En vous remerciant pour l'attention portée à ma candidature.\n\n"
-        f"Bien cordialement,\n{sender}"
-    ).strip()
+    from src.candidate.letter_text import application_email
+    return application_email(company or "l'entreprise", title or "ce poste", sender, profile, french=True, letter_attached=True)
 
 
 def _default_english_application(company: str, title: str, sender: str, profile: dict | None = None) -> str:
-    company_name = company or "your team"
-    role_name = title or "Position"
-    core_stack = (profile.get("core_stack") if profile else None) or ["Java", "Spring Boot", "React", "PostgreSQL", "Docker"]
-    headline = (profile.get("headline") if profile else None) or f"{role_name} Specialist"
-    stack_desc = ", ".join(core_stack[:4]) if core_stack else "modern software engineering and scalable architectures"
-    return (
-        f"Dear {company_name} Hiring Team,\n\n"
-        f"I am writing to submit my application for the {role_name} position at {company_name}.\n\n"
-        f"With hands-on experience in {headline.lower()} and expertise spanning {stack_desc}, "
-        f"I deliver maintainable, high-performance solutions. Having reviewed your job opening, I am confident that my technical skillset and problem-solving approach align closely with your team's goals.\n\n"
-        f"Please find attached my resume alongside my dedicated motivation letter (.docx) detailing my past projects and engineering accomplishments. "
-        f"I would welcome the opportunity to speak with you regarding how I can contribute to your initiatives.\n\n"
-        f"Thank you for your time and consideration.\n\n"
-        f"Best regards,\n{sender}"
-    ).strip()
-
+    from src.candidate.letter_text import application_email
+    return application_email(company or "your team", title or "this position", sender, profile, letter_attached=True)
 
 
 def _get_job_val(job: Any, key: str, default: Any = None) -> Any:

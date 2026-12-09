@@ -423,7 +423,8 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
 
     # Primary programming language: a Python developer is not a fit for a Java/Spring role,
     # however many tools (Docker, AWS, Kubernetes) the two share.
-    lang = mr.language_fit(title, f"{title} {clean_desc}", mr.candidate_languages(all_candidate_skills))
+    lang = mr.language_fit(title, f"{title} {clean_desc}", mr.candidate_languages(all_candidate_skills),
+                           non_tech_candidate=bool(profile.get("domain")) and profile.get("domain") != "tech")
 
     # 3. Continent Classification
     continent = extract_continent(location, is_remote=is_remote, full_text=full_text)
@@ -525,7 +526,12 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
     # Many boards (LinkedIn without LINKEDIN_FETCH_DESCRIPTION) give no description: judge the title only,
     # with a neutral skill estimate when the title itself confirms the candidate's language.
     title_only = len(clean_desc) < 200
-    if title_only and skill_score < 16 and lang.match:
+    if title_only and title_score < 20:
+        # The candidate's own skills named in the title ("Payroll Analyst", "IFRS Consolidation") count as a title match
+        title_low = title.lower()
+        if any(mr.skill_in_text(sk, title_low) for sk in all_candidate_skills if len(str(sk)) > 2):
+            title_score = 20
+    if title_only and skill_score < 16 and (lang.match or (title_score >= 20 and not lang.mismatch)):
         skill_score = 16.0
 
     # 9. People-management roles for candidates who don't target them
@@ -597,45 +603,14 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
     candidate_name = (profile.get("name") or "").strip()
     if candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
         candidate_name = ""
-    skills_summary = ", ".join(matched_skills[:4]) if matched_skills else ", ".join(core_stack[:3])
 
-    pitch_en = (
-        f"Hi {company} Team,\n\n"
-        f"I saw your opening for {title} and wanted to reach out directly. "
-        f"With a strong background in {skills_summary}, I have built scalable services and delivered robust solutions. "
-        f"I would welcome the opportunity to discuss how my technical experience aligns with your roadmap at {company}.\n\n"
-        f"Best regards,\n{candidate_name}"
-    )
-
-    pitch_fr = (
-        f"Bonjour l'équipe {company},\n\n"
-        f"J'ai pris connaissance de votre offre pour le poste de {title}. "
-        f"Disposant d'une solide expertise technique sur {skills_summary}, j'ai conçu et déployé des applications performantes. "
-        f"Je serais ravi d'échanger avec vous sur la manière dont mes compétences peuvent contribuer aux projets de {company}.\n\n"
-        f"Bien cordialement,\n{candidate_name}"
-    )
-
+    from src.candidate import letter_text as lt
+    pitch_en = lt.pitch(company, title, candidate_name, profile, matched_skills)
+    pitch_fr = lt.pitch(company, title, candidate_name, profile, matched_skills, french=True)
     app_subject = f"Application — {title} — {candidate_name}"
     app_subject_fr = f"Candidature — {title} — {candidate_name}"
-    app_email_en = (
-        f"Dear {company} Hiring Team,\n\n"
-        f"I am writing to submit my application for the {title} position at {company}.\n\n"
-        f"With hands-on expertise across {skills_summary}, I design and maintain reliable systems, clean APIs, and responsive applications. "
-        f"Having reviewed the responsibilities for this role, I am confident that my technical foundation and problem-solving approach align closely with your team's goals.\n\n"
-        f"My complete CV is attached with details on past projects and accomplishments. I am open to discussing how I can add value from day one.\n\n"
-        f"Thank you for your time and consideration.\n\n"
-        f"Sincerely,\n{candidate_name}\n{profile.get('current_location', '')}"
-    )
-
-    app_email_fr = (
-        f"Bonjour l'équipe recrutement de {company},\n\n"
-        f"Je me permets de vous soumettre ma candidature pour le poste de {title} au sein de {company}.\n\n"
-        f"Fort d'une solide expertise technique ({skills_summary}), j'ai développé et maintenu des architectures fiables, des APIs performantes et des solutions logicielles adaptées aux enjeux métiers. "
-        f"La lecture de votre offre confirme que mon profil technique et ma rigueur méthodologique correspondent aux besoins de votre équipe.\n\n"
-        f"Vous trouverez ci-joint mon CV détaillé retraçant mon parcours et mes réalisations. Je reste à votre entière disposition pour tout échange approfondi.\n\n"
-        f"En vous remerciant pour l'attention portée à ma candidature.\n\n"
-        f"Bien cordialement,\n{candidate_name}\n{profile.get('current_location', '')}"
-    )
+    app_email_en = lt.application_email(company, title, candidate_name, profile, matched_skills)
+    app_email_fr = lt.application_email(company, title, candidate_name, profile, matched_skills, french=True)
 
     return {
         "score": total_score,

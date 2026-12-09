@@ -386,6 +386,7 @@ class CandidateProfile(Base):
     freelance_daily_eur = Column(Integer, default=400, nullable=False)
     freelance_currency = Column(String(10), default="EUR", nullable=False)
     calendar_url = Column(String(500), nullable=True)  # Free Cal.com / Calendly booking link
+    domain = Column(String(60), nullable=True)  # profession detected from the CV (src/candidate/domains.py)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
@@ -518,7 +519,7 @@ class UserSetting(Base):
 
     # Match & auto-apply controls
     min_match_score = Column(Integer, default=65, nullable=True)
-    auto_apply_mode = Column(String(50), default="send", nullable=True)
+    auto_apply_mode = Column(String(50), default="draft", nullable=True)
     auto_apply_min_score = Column(Integer, default=70, nullable=True)
 
     # Personal alert notifications
@@ -528,6 +529,9 @@ class UserSetting(Base):
 
     # Custom environment variables JSON key-value pairs
     custom_env_json = Column(Text, default="{}", nullable=True)
+
+    # The user switched on scheduled automation (scan, score, draft/send) after completing their profile
+    automation_enabled = Column(Boolean, default=False, nullable=False)
 
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)

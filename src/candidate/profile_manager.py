@@ -49,6 +49,17 @@ DEFAULT_STATIC_PROFILE = {
 
 
 
+def empty_profile() -> dict[str, Any]:
+    """A profile with nothing filled in (same keys as a stored one)."""
+    return {
+        "id": 0, "user_id": None, "name": "", "is_active": False, "headline": "", "current_location": "",
+        "target_locations": [], "target_titles": [], "core_stack": [], "keywords": [], "negative_keywords": [],
+        "experience_years": 0, "visa_requirement": "", "languages": {}, "resume_text": "", "resume_path": "",
+        "freelance_services": [], "freelance_hourly_usd": 50, "freelance_daily_eur": 400, "freelance_currency": "EUR",
+        "calendar_url": "", "degree_level": "", "target_experience_level": "", "domain": "",
+    }
+
+
 def _safe_json_loads(val: Any, default: Any = None) -> Any:
     if val is None:
         return default
@@ -87,6 +98,7 @@ def _profile_to_dict(p: CandidateProfile) -> dict[str, Any]:
         "calendar_url": getattr(p, "calendar_url", None) or getattr(settings, "calendar_booking_url", "") or "",
         "degree_level": getattr(p, "degree_level", None) or "bachelor",
         "target_experience_level": getattr(p, "target_experience_level", None) or "entry",
+        "domain": getattr(p, "domain", None) or "",
         "created_at": p.created_at.isoformat() if p.created_at else None,
         "updated_at": p.updated_at.isoformat() if p.updated_at else None,
     }
@@ -127,16 +139,20 @@ def get_active_profile(user_id: int | None = None, session=None) -> dict[str, An
                 except Exception:
                     pass
             return _profile_to_dict(row)
-        fallback = dict(DEFAULT_STATIC_PROFILE)
         if user_id is not None:
+            # A user who hasn't set up a profile has an empty one: never borrow the built-in example,
+            # or the automation would search and apply for jobs that are not theirs.
+            empty = empty_profile()
             try:
                 from src.storage.models import User
                 u = s.get(User, user_id)
                 if u:
-                    fallback["name"] = u.full_name or u.email.split("@")[0]
+                    empty["name"] = u.full_name or ""
+                    empty["user_id"] = user_id
             except Exception:
                 pass
-        return fallback
+            return empty
+        return dict(DEFAULT_STATIC_PROFILE)
 
     try:
         if session is not None:
@@ -322,6 +338,8 @@ def update_profile(profile_id: int, data: dict[str, Any], user_id: int | None = 
             row.resume_text = (data["resume_text"] or "").strip()
         if "resume_path" in data:
             row.resume_path = (data["resume_path"] or "").strip()
+        if "domain" in data:
+            row.domain = (data["domain"] or "").strip()[:60] or None
         if "freelance_services" in data:
             row.freelance_services = json.dumps(data["freelance_services"], ensure_ascii=False)
         if "freelance_hourly_usd" in data:
@@ -838,6 +856,7 @@ def profile_updates_from_cv(analysis: dict[str, Any], current: dict[str, Any], o
         "target_titles": analysis.get("target_roles"),
         "target_locations": analysis.get("target_locations"),
         "languages": analysis.get("languages"),
+        "domain": analysis.get("domain"),
     }
     # Fields that hold a (non-empty) default when the profile is created count as empty if still at default.
     defaults = {"degree_level": "bachelor", "target_experience_level": "entry"}

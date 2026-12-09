@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-from config.candidate_profile import CANDIDATE_PROFILE
 from config.settings import settings
 from src.storage.quota import reserve_application_attempt
 
@@ -208,122 +207,13 @@ def _input_signature(locator) -> str:
 
 
 def _attempt_solve_robot_verification(page) -> bool:
-    """Detect and safely interact with verification robot widgets (Turnstile, reCAPTCHA, hCaptcha)."""
-    interacted = False
-    try:
-        # 1. Cloudflare Turnstile inside frames
-        for frame in page.frames:
-            f_url = (frame.url or "").lower()
-            if "challenges.cloudflare.com" in f_url or "turnstile" in f_url:
-                logger.info("Accessing Cloudflare Turnstile frame: %s", frame.url)
-                for sel in (
-                    'input[type="checkbox"]',
-                    '.ctp-checkbox-label',
-                    '#challenge-stage input',
-                    '#challenge-stage label',
-                    'span.cb-i',
-                    '#content input',
-                    'body',
-                ):
-                    try:
-                        target = frame.locator(sel).first
-                        if target.count() and target.is_visible(timeout=600):
-                            target.click()
-                            page.wait_for_timeout(2500)
-                            logger.info("Interacted with Turnstile target: %s", sel)
-                            interacted = True
-                            break
-                    except Exception:
-                        continue
-                if interacted:
-                    break
+    """Never interact with CAPTCHA / "are you a robot" checks.
 
-        # 2. Main-frame Turnstile element if cross-frame blocked
-        if not interacted:
-            for sel in (
-                'iframe[src*="cloudflare.com"]',
-                'iframe[src*="turnstile"]',
-                'div.cf-turnstile',
-                '[data-turnstile]',
-            ):
-                try:
-                    el = page.locator(sel).first
-                    if el.count() and el.is_visible(timeout=600):
-                        el.click(timeout=1000)
-                        page.wait_for_timeout(2500)
-                        logger.info("Clicked Turnstile element on main page: %s", sel)
-                        interacted = True
-                        break
-                except Exception:
-                    continue
-
-        # 3. Google reCAPTCHA v2 checkbox
-        for frame in page.frames:
-            f_url = (frame.url or "").lower()
-            if "recaptcha" in f_url and "anchor" in f_url:
-                logger.info("Accessing reCAPTCHA anchor frame: %s", frame.url)
-                for sel in ('#recaptcha-anchor', '.recaptcha-checkbox-border', 'div[role="checkbox"]'):
-                    try:
-                        target = frame.locator(sel).first
-                        if target.count() and target.is_visible(timeout=600):
-                            if target.get_attribute("aria-checked") != "true":
-                                target.click()
-                                page.wait_for_timeout(2500)
-                                logger.info("Clicked reCAPTCHA anchor: %s", sel)
-                                interacted = True
-                                break
-                    except Exception:
-                        continue
-                if interacted:
-                    break
-
-        # 4. hCaptcha checkbox
-        for frame in page.frames:
-            f_url = (frame.url or "").lower()
-            if "hcaptcha.com" in f_url and "checkbox" in f_url:
-                logger.info("Accessing hCaptcha frame: %s", frame.url)
-                for sel in ('#checkbox', 'div[role="checkbox"]', '#anchor'):
-                    try:
-                        target = frame.locator(sel).first
-                        if target.count() and target.is_visible(timeout=600):
-                            if target.get_attribute("aria-checked") != "true":
-                                target.click()
-                                page.wait_for_timeout(2500)
-                                logger.info("Clicked hCaptcha checkbox: %s", sel)
-                                interacted = True
-                                break
-                    except Exception:
-                        continue
-                if interacted:
-                    break
-
-        # 5. Generic "I am not a robot" / "Je ne suis pas un robot" checkbox
-        if not interacted:
-            boxes = page.locator('input[type="checkbox"]')
-            for i in range(boxes.count()):
-                box = boxes.nth(i)
-                try:
-                    if not box.is_visible(timeout=300):
-                        continue
-                    sig = _input_signature(box)
-                    parent_text = ""
-                    try:
-                        parent_text = (box.locator("..").inner_text(timeout=300) or "").lower()
-                    except Exception:
-                        pass
-                    if any(x in sig or x in parent_text for x in ("robot", "captcha", "humain", "human")):
-                        if not box.is_checked():
-                            box.check(timeout=1000)
-                            page.wait_for_timeout(2000)
-                            logger.info("Checked robot checkbox: %s", sig)
-                            interacted = True
-                            break
-                except Exception:
-                    continue
-    except Exception as exc:
-        logger.debug("Error while attempting robot verification: %s", exc)
-
-    return interacted
+    Clicking through Turnstile, reCAPTCHA or hCaptcha automatically breaks the job sites' terms and gets
+    the user's own LinkedIn/Indeed account restricted. When a check is shown, _has_active_robot_challenge()
+    reports it and the job is handed back to the user as "manual_security_challenge" with a screenshot.
+    """
+    return False
 
 
 def _has_active_robot_challenge(page) -> tuple[bool, str]:
@@ -414,8 +304,8 @@ def _check_form_errors(page) -> str | None:
 
 
 def _candidate_value(signature: str, *, body: str, profile: dict | None = None) -> str | None:
-    prof = profile or CANDIDATE_PROFILE
-    prof_name = prof.get("name") or CANDIDATE_PROFILE.get("name", "Applicant")
+    prof = profile or {}
+    prof_name = prof.get("name") or ""
     first, *rest = prof_name.split(" ", 1)
     last = rest[0] if rest else ""
     if any(k in signature for k in ("first name", "firstname", "given-name", "fname", "prénom", "prenom")):
@@ -437,7 +327,7 @@ def _candidate_value(signature: str, *, body: str, profile: dict | None = None) 
     if any(k in signature for k in ("cover", "motivation", "message", "why.*apply", "lettre", "pitch", "pourquoi", "remarques", "commentaires")):
         return body
     if any(k in signature for k in ("location", "city", "current location", "ville", "localisation", "adresse")):
-        return prof.get("current_location") or CANDIDATE_PROFILE.get("current_location", "Morocco")
+        return prof.get("current_location") or None
     return None
 
 

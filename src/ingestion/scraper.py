@@ -5,6 +5,8 @@ single platform. Every source runs concurrently and emits progress telemetry.
 """
 from __future__ import annotations
 
+import re
+
 import logging
 import math
 import socket
@@ -240,8 +242,13 @@ def run_ingestion(progress_callback: ProgressCallback | None = None, queries: li
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="discovery") as pool:
         for query in search_queries:
             tasks[pool.submit(_scrape_one_query, query)] = ("jobspy", query)
+        # The user's own job titles, taken from the search queries ("Senior Accountant remote" -> "Senior Accountant")
+        titles = list(dict.fromkeys(
+            re.sub(r"\s+remote$", "", str(q.get("term") or ""), flags=re.I).strip() for q in search_queries
+        ))
+        titles = [t for t in titles if t]
         for source in public_sources:
-            tasks[pool.submit(run_public_source, source, max(1, settings.public_feed_limit))] = ("public", {"id": f"public-{source}", "term": source, "location": "Global/Remote", "sites": [source], "is_remote": True})
+            tasks[pool.submit(run_public_source, source, max(1, settings.public_feed_limit), titles or None)] = ("public", {"id": f"public-{source}", "term": source, "location": "Global/Remote", "sites": [source], "is_remote": True})
 
         for future in as_completed(tasks):
             task_type, task = tasks[future]

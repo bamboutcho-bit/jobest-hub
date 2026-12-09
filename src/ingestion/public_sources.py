@@ -213,10 +213,38 @@ PUBLIC_SOURCE_RUNNERS = {
 }
 
 
-def run_public_source(source: str, limit: int) -> tuple[list[dict[str, Any]], str | None, float]:
+# Words that say nothing about a profession: a feed job only counts if it shares a more specific word
+# ("accountant", "python", "marketing") with one of the user's job titles.
+_GENERIC_TITLE_WORDS = {
+    "senior", "junior", "lead", "principal", "staff", "head", "chief", "remote", "engineer", "developer",
+    "manager", "specialist", "consultant", "officer", "assistant", "associate", "intern", "the", "and", "for",
+    "with", "full", "time", "part", "mid", "level", "team", "responsable", "chargé", "chargée", "h/f", "m/f",
+}
+
+
+def _specific_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-zà-ÿ0-9+#.]{3,}", (text or "").lower()) if w not in _GENERIC_TITLE_WORDS}
+
+
+def relevant_to_titles(rows: list[dict[str, Any]], titles: list[str]) -> list[dict[str, Any]]:
+    """Keep feed jobs whose title shares a specific word with one of the user's target titles."""
+    wanted = set().union(*(_specific_words(t) for t in titles)) if titles else set()
+    if not wanted:
+        return rows
+    return [r for r in rows if _specific_words(str(r.get("title") or "")) & wanted]
+
+
+def run_public_source(source: str, limit: int, titles: list[str] | None = None) -> tuple[list[dict[str, Any]], str | None, float]:
+    """Fetch one public board. With titles, search for them (where the board supports it) and drop
+    jobs that don't match them, so e.g. an accountant doesn't get a feed full of software jobs."""
     started = datetime.now(timezone.utc)
     try:
-        rows = PUBLIC_SOURCE_RUNNERS[source](limit=limit)
+        if source == "himalayas" and titles:
+            rows = fetch_himalayas(limit=limit, terms=tuple(titles[:4]))
+        else:
+            rows = PUBLIC_SOURCE_RUNNERS[source](limit=limit)
+        if titles:
+            rows = relevant_to_titles(rows, titles)
         return rows, None, (datetime.now(timezone.utc) - started).total_seconds()
     except Exception as exc:
         logger.warning("Public source %s failed: %s", source, exc)

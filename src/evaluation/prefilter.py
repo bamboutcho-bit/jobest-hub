@@ -9,7 +9,6 @@ try:
 except ImportError:
     np = None
 
-from config.candidate_profile import CANDIDATE_PROFILE
 from config.settings import settings
 
 
@@ -18,8 +17,7 @@ def _keywords() -> list[str]:
 
 
 _embedding_available: bool | None = None
-_profile_embedding = None
-_profile_embedding_attempted: bool = False
+_profile_embeddings: dict[str, Any] = {}  # per profile text, so each user is ranked against their own profile
 
 
 def _get_embedding(text: str, model: str = "nomic-embed-text") -> Any:
@@ -50,35 +48,44 @@ def _cosine_similarity(a: Any, b: Any) -> float:
     return float(np.dot(a, b) / norm)
 
 
-def _get_profile_embedding() -> Any:
-    global _profile_embedding, _profile_embedding_attempted
-    if not _profile_embedding_attempted:
-        _profile_embedding_attempted = True
-        text = " ".join(CANDIDATE_PROFILE.get("target_titles", [])) + " " + \
-               " ".join(CANDIDATE_PROFILE.get("core_stack", [])) + " " + \
-               " ".join(CANDIDATE_PROFILE.get("keywords", []))
-        _profile_embedding = _get_embedding(text)
-    return _profile_embedding
+def _profile_text(profile: dict) -> str:
+    return " ".join(str(x) for key in ("target_titles", "core_stack", "keywords") for x in (profile.get(key) or []))
 
 
-def relevance_score(job: dict) -> int:
+def _get_profile_embedding(profile: dict) -> Any:
+    text = _profile_text(profile)
+    if text not in _profile_embeddings:
+        _profile_embeddings[text] = _get_embedding(text) if text.strip() else None
+    return _profile_embeddings[text]
+
+
+def _resolve_profile(job: dict, profile: dict | None) -> dict:
+    if profile is not None:
+        return profile
+    from src.candidate.profile_manager import get_active_profile
+    return get_active_profile(user_id=job.get("user_id")) if job.get("user_id") else {}
+
+
+def relevance_score(job: dict, profile: dict | None = None) -> int:
+    """How promising a job looks for THIS job's owner (their titles and skills), 0-100."""
+    profile = _resolve_profile(job, profile)
     text = " ".join(str(job.get(k) or "") for k in ("title", "company", "location", "raw_description")).lower()
     title = str(job.get("title") or "").lower()
     score = 0
-    title_terms = {word.lower() for t in CANDIDATE_PROFILE.get("target_titles", []) for word in t.split() if len(word) > 2}
+    title_terms = {word.lower() for t in profile.get("target_titles", []) for word in t.split() if len(word) > 2}
     score += min(40, sum(1 for word in title_terms if word in title) * 5)
-    stack_terms = [str(x).lower().split()[0] for x in CANDIDATE_PROFILE.get("core_stack", [])]
-    stack_terms += [str(x).lower() for x in CANDIDATE_PROFILE.get("keywords", [])]
+    stack_terms = [str(x).lower().split()[0] for x in profile.get("core_stack", [])]
+    stack_terms += [str(x).lower() for x in profile.get("keywords", [])]
     score += min(45, sum(1 for term in set(stack_terms) if term in text) * 4)
     if job.get("is_remote") or any(x in text for x in ("remote", "work from anywhere", "distributed team")):
         score += 8
-    hard_penalties = [str(x).lower() for x in CANDIDATE_PROFILE.get("negative_keywords", [])]
+    hard_penalties = [str(x).lower() for x in profile.get("negative_keywords", [])]
     if any(term in title or term in text[:2000] for term in hard_penalties if term):
         score -= 35
     
     final_score = score
     
-    prof_emb = _get_profile_embedding()
+    prof_emb = _get_profile_embedding(profile)
     if prof_emb is not None:
         # Embed the job text (first 3000 chars to avoid context limits)
         job_emb = _get_embedding(text[:3000])
@@ -93,14 +100,14 @@ def relevance_score(job: dict) -> int:
     return max(0, min(100, final_score))
 
 
-def visa_relocation_prefilter(job: dict) -> tuple[bool, list[str]]:
+def visa_relocation_prefilter(job: dict, profile: dict | None = None) -> tuple[bool, list[str]]:
     """Return cheap signals, but never use sponsorship language as a hard AI gate.
 
     Discovery is intentionally broad: a legitimate local, junior, graduate, internship,
     pre-hire or remote job may contain no visa/relocation wording at all. Ollama gets the
     final fit decision after deterministic ranking.
     """
-    score = relevance_score(job)
+    score = relevance_score(job, profile)
     text = " ".join(str(job.get(k) or "") for k in ("title", "company", "location", "raw_description")).lower()
     matches = [kw for kw in _keywords() if kw in text]
     if job.get("is_remote") or any(token in text for token in ("remote", "anywhere", "work from anywhere")):

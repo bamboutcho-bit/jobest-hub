@@ -102,7 +102,7 @@ class LanguageFit:
     reason: str = ""
 
 
-def language_fit(title: str, text: str, cand_langs: set[str]) -> LanguageFit:
+def language_fit(title: str, text: str, cand_langs: set[str], non_tech_candidate: bool = False) -> LanguageFit:
     """The job's primary language(s): named in the title, or clearly dominant in the description."""
     title_langs = set(languages_in(title))
     if _GO_TITLE_RE.search(title):
@@ -121,6 +121,10 @@ def language_fit(title: str, text: str, cand_langs: set[str]) -> LanguageFit:
             return LanguageFit()
 
     if not cand_langs:
+        if non_tech_candidate:
+            # e.g. an accountant and a "Senior Data Engineer (Python)" role
+            wanted = "/".join(sorted(_FAMILY_LABEL[f] for f in primary))
+            return LanguageFit(primary, source, mismatch=True, reason=f"🔴 Programming role ({wanted})")
         return LanguageFit(primary, source)
     if primary & cand_langs:
         return LanguageFit(primary, source, match=True)
@@ -157,6 +161,10 @@ def skill_points(skill_lower: str) -> float:
     return SPECIFIC_POINTS
 
 
+def skill_in_text(skill: str, text_lower: str) -> bool:
+    return re.search(rf"(?<![\w+#.-]){re.escape(str(skill).lower())}s?(?![\w+#])", text_lower) is not None
+
+
 def weighted_skill_match(matched_lower: list[str]) -> float:
     return min(MAX_SKILL_POINTS, sum(skill_points(s) for s in matched_lower))
 
@@ -169,11 +177,31 @@ _GENERIC_TITLE_WORDS = {
     "engineer", "engineering", "developer", "development", "software", "senior", "junior", "lead", "sr", "jr",
     "mid", "level", "staff", "principal", "specialist", "programmer", "remote", "the", "and", "of", "for",
     "ii", "iii", "iv", "consultant", "expert", "professional", "role", "position", "team", "web",
+    "confirmed", "experienced", "h/f", "f/h", "m/f", "w/m", "cdi", "cdd", "intern",
 }
+
+
+# French (and a few other) job-title words -> the English word used in most profiles.
+_TITLE_SYNONYMS = (
+    ("expert-comptable", "accountant"), ("expert comptable", "accountant"), ("comptable", "accountant"),
+    ("contrôleur de gestion", "financial controller"), ("controleur de gestion", "financial controller"),
+    ("contrôleur", "controller"), ("fiscaliste", "tax specialist"), ("auditeur", "auditor"), ("auditrice", "auditor"),
+    ("juriste", "legal counsel"), ("avocat", "lawyer"), ("infirmière", "nurse"), ("infirmier", "nurse"),
+    ("enseignante", "teacher"), ("enseignant", "teacher"), ("professeur", "teacher"), ("formateur", "trainer"),
+    ("formatrice", "trainer"), ("chef de projet", "project manager"), ("commerciale", "sales"),
+    ("commercial", "sales"), ("acheteuse", "buyer"), ("acheteur", "buyer"), ("recruteur", "recruiter"),
+    ("chargé de recrutement", "recruiter"), ("chargée de recrutement", "recruiter"), ("analyste", "analyst"),
+    ("technicienne", "technician"), ("technicien", "technician"), ("assistante", "assistant"),
+    ("responsable marketing", "marketing manager"), ("marketing digital", "digital marketing"),
+    ("graphiste", "graphic designer"), ("logisticien", "logistics"), ("pharmacien", "pharmacist"),
+    ("confirmée", "confirmed"), ("confirmé", "confirmed"), ("expérimenté", "experienced"),
+)
 
 
 def _norm_title(t: str) -> str:
     t = t.lower()
+    for a, b in _TITLE_SYNONYMS:
+        t = t.replace(a, b)
     for a, b in (("entwickler", "developer"), ("développeur", "developer"), ("developpeur", "developer"),
                  ("desarrollador", "developer"), ("desenvolvedor", "developer"), ("ingénieur", "engineer"),
                  ("ingenieur", "engineer"), ("full-stack", "fullstack"), ("full stack", "fullstack"),
@@ -207,11 +235,18 @@ def title_fit(job_title: str, target_titles: list[str]) -> tuple[int, str]:
 
 
 _MANAGEMENT_TITLE_RE = re.compile(
-    r"\b(manager|head of|director|vp|vice president|cto|chief|gerente|responsable d'équipe|team lead(?:er)?)\b", re.I)
+    r"\b(manager|head of|director|directeur|directrice|vp|vice president|cto|cfo|ceo|coo|chief \w+ officer|"
+    r"gerente|responsable d'équipe|team lead(?:er)?)\b", re.I)
+# "Account Manager", "Product Manager", "Marketing Manager"... are not people-management by themselves
+_IC_MANAGER_RE = re.compile(r"\b(account|product|project|marketing|community|brand|content|category|office|"
+                            r"property|case|program|social media|digital|sales|customer success)\s+manager\b", re.I)
 
 
 def is_management_role(title: str) -> bool:
-    return bool(_MANAGEMENT_TITLE_RE.search(title or ""))
+    t = title or ""
+    if _IC_MANAGER_RE.search(t) and not re.search(r"\b(head of|director|vp|chief \w+ officer|engineering manager)\b", t, re.I):
+        return False
+    return bool(_MANAGEMENT_TITLE_RE.search(t))
 
 
 def wants_management(target_titles: list[str]) -> bool:

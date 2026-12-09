@@ -27,6 +27,7 @@ x-app: &app
     AUTO_APPLY_WEB_ENABLED: ${AUTO_APPLY_WEB_ENABLED:-false}
     OUTBOUND_SEND_ENABLED: ${OUTBOUND_SEND_ENABLED:-false}
     AI_PROVIDER: ${AI_PROVIDER:-heuristic}
+    LINKEDIN_FETCH_DESCRIPTION: ${LINKEDIN_FETCH_DESCRIPTION:-true}
   volumes:
     - jobesthub-data:/data
     - jobesthub-uploads:/app/uploads

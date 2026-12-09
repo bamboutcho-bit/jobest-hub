@@ -5881,7 +5881,7 @@
 
             <div class="form-group" style="margin-bottom:14px">
               <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px">CashPlus / Wafacash Agency Details & Beneficiary CIN</label>
-              <input type="text" id="agwMoroccoCashplus" value="${esc(moroccoGw.config?.cashplus_info || '')}" placeholder="Hamza Oukhouya (Casablanca, Morocco - CIN: ...)" style="width:100%">
+              <input type="text" id="agwMoroccoCashplus" value="${esc(moroccoGw.config?.cashplus_info || '')}" placeholder="Account holder name (city)" style="width:100%">
             </div>
 
             <div style="display:flex;justify-content:flex-end">
@@ -8557,135 +8557,130 @@
     // FIRST-TIME USER SETUP & ONBOARDING ASSISTANT
     // ===================================================================
     let currentOnbStep = 1;
+    // ---- Setup wizard (profile first; rules live in src/candidate/readiness.py) ----
     let onbState = {
-      titles: [],
-      stack: [],
-      locations: ['Remote'],
-      resume_text: '',
-      completion_percent: 0,
+      titles: [], stack: [], locations: [],
+      titleSuggestions: [], skillSuggestions: [],
+      completion_percent: 0, steps: [], ready: false, automation: false,
+      checklist: {}, has_smtp_password: false,
     };
+
+    function _onbUniq(list) {
+      const seen = new Set();
+      return list.filter(x => { const k = String(x).trim().toLowerCase(); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+    }
 
     async function checkUserOnboardingStatus() {
       try {
         const res = await apiGet('/api/user/setup_status');
         if (!res || !res.ok) return;
-
         onbState.completion_percent = res.completion_percent || 0;
 
-        // Topbar Setup Button
         const topBtn = document.getElementById('topbarSetupBtn');
         if (topBtn) {
           topBtn.style.display = 'inline-flex';
-          if (res.completion_percent < 100) {
+          if (!res.is_complete) {
             topBtn.style.background = 'rgba(245,158,11,0.18)';
             topBtn.style.borderColor = 'rgba(245,158,11,0.5)';
             topBtn.style.color = '#facc15';
-            topBtn.innerHTML = `<span>⚡ Setup:</span> <span>${res.completion_percent}%</span>`;
-            topBtn.title = 'Complete required information & environments to start using JoBestHub';
+            topBtn.innerHTML = `<span>⚡ Finish setup:</span> <span>${res.completion_percent}%</span>`;
+            topBtn.title = 'Complete your profile to start the job search';
           } else {
             topBtn.style.background = 'rgba(16,185,129,0.15)';
             topBtn.style.borderColor = 'rgba(16,185,129,0.4)';
             topBtn.style.color = '#34d399';
-            topBtn.innerHTML = `<span>✓ Setup:</span> <span>100% Ready</span>`;
-            topBtn.title = 'Setup is 100% complete! Click to review or adjust your profile & automation settings';
+            topBtn.innerHTML = res.automation_enabled ? '<span>✓ Automation on</span>' : '<span>✓ Profile ready</span>';
+            topBtn.title = 'Review your profile and automation settings';
           }
         }
 
-        // Setup Alert Banner
         const banner = document.getElementById('setupAlertBanner');
         const bannerPct = document.getElementById('bannerSetupPercent');
         const isBannerDismissed = sessionStorage.getItem('setup_banner_dismissed') === 'true';
         if (banner && bannerPct) {
           bannerPct.textContent = `${res.completion_percent}%`;
-          if (res.completion_percent < 100 && !isBannerDismissed) {
-            banner.style.display = 'flex';
-          } else {
-            banner.style.display = 'none';
-          }
+          banner.style.display = (!res.is_complete && !isBannerDismissed) ? 'flex' : 'none';
         }
 
-        // Auto-trigger disabled so modal never blocks the screen
-        // Users can open it at any time by clicking the top bar Setup button
+        // New users: open the wizard once per session until the profile is complete.
+        if (!res.is_complete && sessionStorage.getItem('onboarding_modal_shown') !== 'true') {
+          sessionStorage.setItem('onboarding_modal_shown', 'true');
+          openOnboardingModal(res);
+        }
       } catch (err) {
         console.debug('Setup status check error:', err);
+      }
+    }
+
+    function _applySetupStatus(setupData) {
+      const prof = setupData.profile || {};
+      const sett = setupData.settings || {};
+      onbState.titles = _onbUniq(prof.target_titles || []);
+      onbState.stack = _onbUniq(prof.core_stack || []);
+      onbState.locations = _onbUniq(prof.target_locations || []);
+      onbState.completion_percent = setupData.completion_percent || 0;
+      onbState.steps = setupData.steps || [];
+      onbState.ready = !!setupData.is_complete;
+      onbState.automation = !!setupData.automation_enabled;
+      onbState.checklist = setupData.checklist || {};
+      onbState.has_smtp_password = !!sett.has_smtp_password;
+      onbState.domainLabel = prof.domain_label || '';
+      onbState.hasCv = !!(prof.has_cv_file || (prof.resume_text || '').length > 200);
+
+      const setVal = (id, val) => { const el = document.getElementById(id); if (el && val !== undefined && val !== null) el.value = val; };
+      setVal('onbFullName', prof.name || (currentUser && currentUser.full_name) || '');
+      setVal('onbHeadline', prof.headline || '');
+      setVal('onbCurrentLocation', prof.current_location || '');
+      setVal('onbExpYears', prof.experience_years || 0);
+      setVal('onbResumeText', prof.resume_text || '');
+      setVal('onbSenderName', sett.sender_name || prof.name || '');
+      setVal('onbSenderEmail', sett.sender_email || '');
+      setVal('onbSmtpHost', sett.smtp_host || 'smtp.gmail.com');
+      setVal('onbSmtpPort', sett.smtp_port || 587);
+      setVal('onbAlertEmail', sett.alert_email || (currentUser && currentUser.email) || '');
+      setVal('onbAutoApplyMode', sett.auto_apply_mode || 'draft');
+      const pass = document.getElementById('onbSmtpPass');
+      if (pass) { pass.value = ''; pass.placeholder = sett.has_smtp_password ? '•••••••• saved (leave empty to keep)' : '16-letter app password'; }
+      const note = document.getElementById('onbServerModeNote');
+      if (note) note.style.display = (sett.server_apply_mode && sett.server_apply_mode !== 'send') ? 'block' : 'none';
+      const tog = document.getElementById('onbAutomationToggle');
+      if (tog) tog.checked = onbState.automation;
+      if (onbState.hasCv) {
+        const t = document.getElementById('onbDropzoneTitle');
+        if (t) t.textContent = 'CV on file ✓ (click to replace it)';
       }
     }
 
     async function openOnboardingModal(setupData = null) {
       const modal = document.getElementById('onboardingModal');
       if (!modal) return;
-
       try {
-        if (!setupData) {
-          setupData = await apiGet('/api/user/setup_status');
-        }
+        if (!setupData || !setupData.steps) setupData = await apiGet('/api/user/setup_status');
       } catch (e) {
         console.error('Failed to fetch setup status:', e);
+        setupData = setupData || {};
       }
-
-      const prof = (setupData && setupData.profile) ? setupData.profile : {};
-      const sett = (setupData && setupData.settings) ? setupData.settings : {};
-      const score = (setupData && setupData.completion_percent !== undefined) ? setupData.completion_percent : 25;
-      const chk = (setupData && setupData.checklist) ? setupData.checklist : {};
-
-      // Populate State
-      onbState.titles = Array.isArray(prof.target_titles) && prof.target_titles.length ? [...prof.target_titles] : ['Fullstack Developer'];
-      onbState.stack = Array.isArray(prof.core_stack) && prof.core_stack.length ? [...prof.core_stack] : ['Python', 'JavaScript', 'React'];
-      onbState.locations = Array.isArray(prof.target_locations) && prof.target_locations.length ? [...prof.target_locations] : ['Remote'];
-      onbState.resume_text = prof.resume_text || '';
-      onbState.completion_percent = score;
-      onbState.checklist = chk;
-      onbState.has_smtp_password = Boolean(sett.has_smtp_password || chk.smtp);
-
-      // Populate Inputs
-      const setVal = (id, val) => {
-        const el = document.getElementById(id);
-        if (el && val !== undefined && val !== null) el.value = val;
-      };
-
-      setVal('onbFullName', prof.name || (currentUser && currentUser.full_name) || '');
-      setVal('onbHeadline', prof.headline || 'Software Engineer');
-      setVal('onbExpYears', prof.experience_years ?? 3);
-      setVal('onbResumeText', onbState.resume_text);
-
-      setVal('onbSenderName', sett.sender_name || (currentUser && currentUser.full_name) || '');
-      setVal('onbSenderEmail', sett.sender_email || (currentUser && currentUser.email) || '');
-      setVal('onbSmtpHost', sett.smtp_host || 'smtp.gmail.com');
-      setVal('onbSmtpPort', sett.smtp_port || 587);
-      if (sett.has_smtp_password && document.getElementById('onbSmtpPass')) {
-        document.getElementById('onbSmtpPass').placeholder = '•••••••• (Configured via system env)';
-      }
-      setVal('onbAlertEmail', sett.alert_email || (currentUser && currentUser.email) || '');
-      setVal('onbMinScoreSlider', sett.min_match_score || 65);
-      if (document.getElementById('onbScoreValueDisplay')) {
-        document.getElementById('onbScoreValueDisplay').textContent = `${sett.min_match_score || 65}%`;
-      }
-      setVal('onbAutoApplyMode', sett.auto_apply_mode || 'draft');
-
-      // Update Readiness Meter
-      updateOnbReadinessDisplay(score, chk);
-
-      // Render Tags
-      renderOnbTitles();
-      renderOnbStack();
-      renderOnbLocations();
-
-      // Reset to Step 1
-      switchOnbStep(1);
-
-      // Open Modal
+      _applySetupStatus(setupData);
+      renderOnbTitles(); renderOnbStack(); renderOnbLocations(); renderOnbChecklist();
+      updateOnbReadinessDisplay();
+      // Start where the user is: CV first, then the first incomplete step.
+      const firstMissing = (onbState.steps || []).find(s => s.required && !s.done);
+      const stepFor = { cv: 1, titles: 2, locations: 2, current_location: 2, contact: 2, skills: 3 };
+      switchOnbStep(firstMissing ? (stepFor[firstMissing.id] || 1) : 5);
       modal.style.display = 'flex';
       setTimeout(() => modal.classList.add('open'), 10);
+      const chat = document.getElementById('chatbotToggleBtn');
+      if (chat) chat.style.display = 'none';
     }
 
     function closeOnboardingModal(isManualDismiss = false) {
       const modal = document.getElementById('onboardingModal');
       if (!modal) return;
+      const chat = document.getElementById('chatbotToggleBtn');
+      if (chat) chat.style.display = '';
       modal.classList.remove('open');
       setTimeout(() => { modal.style.display = 'none'; }, 220);
-      if (isManualDismiss) {
-        sessionStorage.setItem('onboarding_modal_shown', 'true');
-      }
+      if (isManualDismiss) sessionStorage.setItem('onboarding_modal_shown', 'true');
     }
 
     function dismissSetupBanner() {
@@ -8694,238 +8689,218 @@
       sessionStorage.setItem('setup_banner_dismissed', 'true');
     }
 
-    function updateOnbReadinessDisplay(score, chk = null) {
-      const badge = document.getElementById('onbScoreBadge');
+    // Live, client-side view of the same checklist (the server re-checks on save).
+    function _onbLocalDone() {
+      const v = id => (document.getElementById(id)?.value || '').trim();
+      const smtpTyped = v('onbSmtpPass').length > 3;
+      return {
+        cv: onbState.hasCv || v('onbResumeText').length > 200,
+        titles: onbState.titles.length > 0,
+        skills: onbState.stack.length >= 3,
+        locations: onbState.locations.length > 0,
+        current_location: v('onbCurrentLocation').length > 1,
+        contact: v('onbFullName').length > 1,
+        sender: !!(v('onbSenderEmail') && (onbState.has_smtp_password || smtpTyped)),
+      };
+    }
+
+    function updateOnbReadinessDisplay() {
+      const done = _onbLocalDone();
+      const required = ['cv', 'titles', 'skills', 'locations', 'current_location', 'contact'];
+      const count = required.filter(k => done[k]).length;
+      const pct = Math.round(100 * count / required.length);
+      onbState.localReady = count === required.length;
       const bar = document.getElementById('onbProgressBarFill');
+      const badge = document.getElementById('onbScoreBadge');
       const summary = document.getElementById('onbMissingSummary');
-
-      if (!chk || Object.keys(chk).length === 0) {
-        chk = onbState.checklist || {};
-      } else {
-        onbState.checklist = chk;
-      }
-
-      if (bar) bar.style.width = `${Math.max(10, Math.min(100, score))}%`;
+      if (bar) bar.style.width = `${Math.max(4, pct)}%`;
       if (badge) {
-        badge.textContent = `${score}% (${score >= 100 ? 'Ready! ✓' : 'Incomplete'})`;
-        badge.style.background = score >= 100 ? 'rgba(16,185,129,0.2)' : (score >= 75 ? 'rgba(6,182,212,0.2)' : 'rgba(245,158,11,0.2)');
-        badge.style.color = score >= 100 ? '#34d399' : (score >= 75 ? '#22d3ee' : '#facc15');
+        badge.textContent = pct >= 100 ? '100% ready ✓' : `${pct}%`;
+        badge.style.background = pct >= 100 ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)';
+        badge.style.color = pct >= 100 ? '#34d399' : '#facc15';
       }
-
-      // Tab icons
-      const c1 = document.getElementById('onbCheck1');
-      const c2 = document.getElementById('onbCheck2');
-      const c3 = document.getElementById('onbCheck3');
-      const c4 = document.getElementById('onbCheck4');
-      if (c1) c1.textContent = (onbState.titles && onbState.titles.length) ? '✓' : '⚠️';
-      if (c2) c2.textContent = (onbState.stack && onbState.stack.length) ? '✓' : '⚠️';
-      const resumeText = document.getElementById('onbResumeText')?.value || onbState.resume_text || '';
-      if (c3) c3.textContent = (resumeText.length > 25) ? '✓' : '⚠️';
-      const smtpPass = document.getElementById('onbSmtpPass')?.value;
-      const isSmtpReady = Boolean(chk.smtp || onbState.has_smtp_password || (smtpPass && smtpPass.length > 3));
-      if (c4) c4.textContent = isSmtpReady ? '✓' : '⚠️';
-
+      const dom = document.getElementById('onbDomainBadge');
+      if (dom) { dom.style.display = onbState.domainLabel ? 'inline-block' : 'none'; dom.textContent = onbState.domainLabel; }
       if (summary) {
-        let missingCount = 0;
-        if (!onbState.titles.length) missingCount++;
-        if (!onbState.stack.length) missingCount++;
-        if (resumeText.length <= 25) missingCount++;
-        if (!isSmtpReady) missingCount++;
-        summary.textContent = missingCount === 0 ? 'All essential setup complete!' : `${missingCount} required items remaining`;
+        const left = required.length - count;
+        summary.textContent = left ? `${left} required item${left > 1 ? 's' : ''} left` : 'Everything required is done';
       }
+      const mark = (id, ok, optional) => { const el = document.getElementById(id); if (el) el.textContent = ok ? '✓' : (optional ? '' : '•'); };
+      mark('onbCheck1', done.cv);
+      mark('onbCheck2', done.titles && done.locations && done.current_location && done.contact);
+      mark('onbCheck3', done.skills);
+      mark('onbCheck4', done.sender, true);
+      mark('onbCheck5', onbState.localReady);
+      const tog = document.getElementById('onbAutomationToggle');
+      const row = document.getElementById('onbAutomationRow');
+      if (tog) { tog.disabled = !onbState.localReady; if (!onbState.localReady) tog.checked = false; }
+      if (row) row.style.opacity = onbState.localReady ? '1' : '0.5';
+      const fin = document.getElementById('onbBtnFinish');
+      if (fin) { fin.disabled = !onbState.localReady; fin.title = onbState.localReady ? '' : 'Complete the required items first'; }
+      renderOnbChecklist();
+    }
+
+    function renderOnbChecklist() {
+      const box = document.getElementById('onbChecklist');
+      if (!box) return;
+      const done = _onbLocalDone();
+      const steps = (onbState.steps && onbState.steps.length) ? onbState.steps : [];
+      const stepFor = { cv: 1, titles: 2, locations: 2, current_location: 2, contact: 2, skills: 3, sender: 4 };
+      box.innerHTML = steps.map(s => {
+        const ok = done[s.id];
+        return `<div class="onb-check-row ${ok ? 'done' : ''}">
+          <span style="font-size:14px">${ok ? '✅' : (s.required ? '⬜' : '➖')}</span>
+          <span style="flex:1"><strong>${esc(s.label)}</strong>${s.required ? '' : ' <span class="why">(optional)</span>'}<br><span class="why">${esc(s.help)}</span></span>
+          ${ok ? '' : `<button type="button" class="btn btn-sm" onclick="switchOnbStep(${stepFor[s.id] || 1})">Fix</button>`}
+        </div>`;
+      }).join('');
     }
 
     function switchOnbStep(stepNumber) {
       currentOnbStep = stepNumber;
       for (let i = 1; i <= 5; i++) {
-        const panel = document.getElementById(`onbStep${i}`);
-        const tabBtn = document.getElementById(`onbTabBtn${i}`);
-        if (panel) panel.classList.toggle('active', i === stepNumber);
-        if (tabBtn) tabBtn.classList.toggle('active', i === stepNumber);
+        document.getElementById(`onbStep${i}`)?.classList.toggle('active', i === stepNumber);
+        document.getElementById(`onbTabBtn${i}`)?.classList.toggle('active', i === stepNumber);
       }
-
-      const btnPrev = document.getElementById('onbBtnPrev');
-      const btnNext = document.getElementById('onbBtnNext');
-      const btnFinish = document.getElementById('onbBtnFinish');
-
-      if (btnPrev) btnPrev.style.display = (stepNumber > 1) ? 'inline-block' : 'none';
-      if (btnNext) btnNext.style.display = (stepNumber < 5) ? 'inline-block' : 'none';
-      if (btnFinish) btnFinish.style.display = (stepNumber === 5) ? 'inline-block' : 'none';
-
-      // Re-evaluate check marks
-      updateOnbReadinessDisplay(onbState.completion_percent, onbState.checklist);
+      const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? 'inline-block' : 'none'; };
+      show('onbBtnPrev', stepNumber > 1);
+      show('onbBtnNext', stepNumber < 5);
+      show('onbBtnFinish', stepNumber === 5);
+      updateOnbReadinessDisplay();
     }
 
     function navigateOnbStep(delta) {
-      const next = Math.max(1, Math.min(5, currentOnbStep + delta));
-      switchOnbStep(next);
+      switchOnbStep(Math.max(1, Math.min(5, currentOnbStep + delta)));
     }
 
-    function toggleOnbTitle(title, btn) {
-      const idx = onbState.titles.indexOf(title);
-      if (idx > -1) {
-        onbState.titles.splice(idx, 1);
-        if (btn) btn.classList.remove('selected');
-      } else {
-        onbState.titles.push(title);
-        if (btn) btn.classList.add('selected');
-      }
+    // ---- titles
+    function toggleOnbTitle(title) {
+      const i = onbState.titles.findIndex(t => t.toLowerCase() === title.toLowerCase());
+      if (i > -1) onbState.titles.splice(i, 1); else onbState.titles.push(title);
       renderOnbTitles();
     }
-
     function addOnbCustomTitle() {
       const input = document.getElementById('onbCustomTitleInput');
       const val = (input?.value || '').trim();
-      if (!val) return;
-      if (!onbState.titles.includes(val)) {
-        onbState.titles.push(val);
-        renderOnbTitles();
-      }
-      input.value = '';
-    }
-
-    function removeOnbTitle(idx) {
-      onbState.titles.splice(idx, 1);
+      if (val && !onbState.titles.some(t => t.toLowerCase() === val.toLowerCase())) onbState.titles.push(val);
+      if (input) input.value = '';
       renderOnbTitles();
     }
-
+    function removeOnbTitle(idx) { onbState.titles.splice(idx, 1); renderOnbTitles(); }
     function renderOnbTitles() {
       const list = document.getElementById('onbSelectedTitlesList');
-      if (!list) return;
-      list.innerHTML = onbState.titles.map((t, idx) => `
+      if (list) list.innerHTML = onbState.titles.length ? onbState.titles.map((t, idx) => `
         <span class="pill" style="background:rgba(6,182,212,0.15);border:1px solid rgba(6,182,212,0.4);color:#22d3ee;display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:3px 8px">
-          ${esc(t)}
-          <span onclick="removeOnbTitle(${idx})" style="cursor:pointer;font-weight:800;color:#f87171" title="Remove">✕</span>
-        </span>
-      `).join('');
-
-      // Sync pill buttons
-      document.querySelectorAll('#onbStep1 .onb-pill-btn').forEach(btn => {
-        const text = btn.textContent.replace(/^\+\s*/, '').trim();
-        btn.classList.toggle('selected', onbState.titles.includes(text));
-      });
+          ${esc(t)} <span onclick="removeOnbTitle(${idx})" style="cursor:pointer;font-weight:800;color:#f87171" title="Remove">✕</span>
+        </span>`).join('') : '<span style="font-size:11px;color:var(--text-muted)">No job titles yet</span>';
+      const sug = document.getElementById('onbTitleSuggestions');
+      if (sug) {
+        const rest = onbState.titleSuggestions.filter(t => !onbState.titles.some(x => x.toLowerCase() === t.toLowerCase()));
+        sug.innerHTML = rest.map(t => `<button type="button" class="onb-pill-btn" onclick="toggleOnbTitle(${esc(JSON.stringify(t))})">+ ${esc(t)}</button>`).join('');
+      }
+      updateOnbReadinessDisplay();
     }
 
-    function toggleOnbStack(skill, btn) {
-      const idx = onbState.stack.indexOf(skill);
-      if (idx > -1) {
-        onbState.stack.splice(idx, 1);
-        if (btn) btn.classList.remove('selected');
-      } else {
-        onbState.stack.push(skill);
-        if (btn) btn.classList.add('selected');
-      }
+    // ---- skills
+    function toggleOnbStack(skill) {
+      const i = onbState.stack.findIndex(s => s.toLowerCase() === skill.toLowerCase());
+      if (i > -1) onbState.stack.splice(i, 1); else onbState.stack.push(skill);
       renderOnbStack();
     }
-
     function addOnbCustomStack() {
       const input = document.getElementById('onbCustomStackInput');
-      const val = (input?.value || '').trim();
-      if (!val) return;
-      if (!onbState.stack.includes(val)) {
-        onbState.stack.push(val);
-        renderOnbStack();
-      }
-      input.value = '';
-    }
-
-    function removeOnbStack(idx) {
-      onbState.stack.splice(idx, 1);
+      (input?.value || '').split(',').map(x => x.trim()).filter(Boolean).forEach(val => {
+        if (!onbState.stack.some(s => s.toLowerCase() === val.toLowerCase())) onbState.stack.push(val);
+      });
+      if (input) input.value = '';
       renderOnbStack();
     }
-
+    function removeOnbStack(idx) { onbState.stack.splice(idx, 1); renderOnbStack(); }
     function renderOnbStack() {
       const list = document.getElementById('onbSelectedStackList');
-      if (!list) return;
-      list.innerHTML = onbState.stack.map((s, idx) => `
+      if (list) list.innerHTML = onbState.stack.length ? onbState.stack.map((s, idx) => `
         <span class="pill" style="background:rgba(168,85,247,0.15);border:1px solid rgba(168,85,247,0.4);color:#c084fc;display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:3px 8px">
-          ${esc(s)}
-          <span onclick="removeOnbStack(${idx})" style="cursor:pointer;font-weight:800;color:#f87171" title="Remove">✕</span>
-        </span>
-      `).join('');
-
-      // Sync skill pill buttons
-      document.querySelectorAll('#onbStep2 .onb-pill-btn').forEach(btn => {
-        const text = btn.textContent.trim();
-        btn.classList.toggle('selected', onbState.stack.includes(text));
-      });
+          ${esc(s)} <span onclick="removeOnbStack(${idx})" style="cursor:pointer;font-weight:800;color:#f87171" title="Remove">✕</span>
+        </span>`).join('') : '<span style="font-size:11px;color:var(--text-muted)">No skills yet</span>';
+      const rest = onbState.skillSuggestions.filter(t => !onbState.stack.some(x => x.toLowerCase() === t.toLowerCase()));
+      const wrap = document.getElementById('onbSkillSuggestionsWrap');
+      const sug = document.getElementById('onbSkillSuggestions');
+      if (wrap) wrap.style.display = rest.length ? 'block' : 'none';
+      if (sug) sug.innerHTML = rest.map(t => `<button type="button" class="onb-pill-btn" onclick="toggleOnbStack(${esc(JSON.stringify(t))})">+ ${esc(t)}</button>`).join('');
+      updateOnbReadinessDisplay();
     }
 
-    function toggleOnbLocation(loc, btn) {
-      const idx = onbState.locations.indexOf(loc);
-      if (idx > -1) {
-        if (onbState.locations.length > 1) {
-          onbState.locations.splice(idx, 1);
-          if (btn) btn.classList.remove('selected');
-        }
-      } else {
-        onbState.locations.push(loc);
-        if (btn) btn.classList.add('selected');
-      }
+    // ---- locations
+    function toggleOnbLocation(loc) {
+      const i = onbState.locations.findIndex(l => l.toLowerCase() === loc.toLowerCase());
+      if (i > -1) onbState.locations.splice(i, 1); else onbState.locations.push(loc);
       renderOnbLocations();
     }
-
+    function addOnbCustomLocation() {
+      const input = document.getElementById('onbCustomLocationInput');
+      const val = (input?.value || '').trim();
+      if (val && !onbState.locations.some(l => l.toLowerCase() === val.toLowerCase())) onbState.locations.push(val);
+      if (input) input.value = '';
+      renderOnbLocations();
+    }
+    function removeOnbLocation(idx) { onbState.locations.splice(idx, 1); renderOnbLocations(); }
     function renderOnbLocations() {
       const list = document.getElementById('onbSelectedLocationsList');
-      if (!list) return;
-      list.innerHTML = onbState.locations.map(l => `
-        <span class="pill" style="font-size:10px;background:rgba(255,255,255,0.06);border:1px solid var(--border)">${esc(l)}</span>
-      `).join('');
-
-      document.querySelectorAll('#onbStep1 .onb-pill-btn').forEach(btn => {
-        const text = btn.textContent.replace(/^[^\w]+/, '').trim();
-        btn.classList.toggle('selected', onbState.locations.some(l => l.includes(text)));
+      if (list) list.innerHTML = onbState.locations.map((l, idx) => `
+        <span class="pill" style="font-size:11px;background:rgba(255,255,255,0.06);border:1px solid var(--border);display:inline-flex;gap:6px;align-items:center">
+          ${esc(l)} <span onclick="removeOnbLocation(${idx})" style="cursor:pointer;font-weight:800;color:#f87171" title="Remove">✕</span>
+        </span>`).join('');
+      document.querySelectorAll('#onbStep2 .onb-pill-btn[data-loc]').forEach(btn => {
+        btn.classList.toggle('selected', onbState.locations.some(l => l.toLowerCase() === btn.dataset.loc.toLowerCase()));
       });
+      updateOnbReadinessDisplay();
+    }
+
+    // ---- CV
+    function _onbShowCvResult(an, filename) {
+      if (!an) return;
+      onbState.titleSuggestions = _onbUniq(an.target_roles || []);
+      onbState.skillSuggestions = _onbUniq((an.top_skills || []).slice(0, 25));
+      if (an.domain_label) onbState.domainLabel = an.domain_label;
+      const box = document.getElementById('onbCvSummary');
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<strong>✓ ${esc(filename || 'CV')} read.</strong> We found:<br>
+          ${an.name ? `• Name: <strong>${esc(an.name)}</strong><br>` : ''}
+          ${an.domain_label ? `• Field: <strong>${esc(an.domain_label)}</strong><br>` : ''}
+          ${an.headline ? `• Current title: ${esc(an.headline)}<br>` : ''}
+          ${an.location ? `• Location: ${esc(an.location)}<br>` : ''}
+          • ${an.experience_years || 0} years of experience, ${(an.top_skills || []).length} skills, ${(an.target_roles || []).length} job titles<br>
+          <span style="color:var(--text-muted)">Check them in the next steps.</span>`;
+      }
+    }
+
+    async function _onbReloadAfterCv(an, filename) {
+      // The server filled the empty profile fields from the CV; show them, plus suggestions.
+      try {
+        const st = await apiGet('/api/user/setup_status');
+        _applySetupStatus(st);
+      } catch (e) { /* keep local state */ }
+      onbState.hasCv = true;
+      _onbShowCvResult(an, filename);
+      renderOnbTitles(); renderOnbStack(); renderOnbLocations();
     }
 
     async function handleOnbCvFileSelect(event) {
       const file = event.target.files?.[0];
       if (!file) return;
-
       const titleEl = document.getElementById('onbDropzoneTitle');
-      if (titleEl) titleEl.textContent = `Analyzing ${file.name}... ⏳`;
-
+      if (titleEl) titleEl.textContent = `Reading ${file.name}… ⏳`;
       const reader = new FileReader();
       reader.onload = async (e) => {
         try {
-          const base64Data = e.target.result;
-          const res = await apiSend('/api/candidate/cv/quick_parse', 'POST', {
-            file_base64: base64Data,
-            filename: file.name
-          });
-
-          if (titleEl) titleEl.textContent = `Uploaded: ${file.name} ✓`;
-
-          if (res && res.extracted_text) {
-            document.getElementById('onbResumeText').value = res.extracted_text;
-            onbState.resume_text = res.extracted_text;
-          }
-
-          if (res && res.analysis) {
-            const an = res.analysis;
-            if (an.name && !document.getElementById('onbFullName')?.value) {
-              document.getElementById('onbFullName').value = an.name;
-            }
-            if (Array.isArray(an.top_skills) && an.top_skills.length) {
-              an.top_skills.slice(0, 8).forEach(sk => {
-                const norm = sk.charAt(0).toUpperCase() + sk.slice(1);
-                if (!onbState.stack.includes(norm)) onbState.stack.push(norm);
-              });
-              renderOnbStack();
-            }
-            if (Array.isArray(an.target_roles) && an.target_roles.length) {
-              an.target_roles.slice(0, 3).forEach(ro => {
-                if (!onbState.titles.includes(ro)) onbState.titles.push(ro);
-              });
-              renderOnbTitles();
-            }
-          }
-
-          showToast(`CV analysis completed! Extracted accomplishments & skills ✓`, 'success');
-          updateOnbReadinessDisplay(Math.min(100, onbState.completion_percent + 25));
+          const res = await apiSend('/api/candidate/cv/quick_parse', 'POST', { file_base64: e.target.result, filename: file.name });
+          if (titleEl) titleEl.textContent = `${file.name} ✓ (click to replace it)`;
+          await _onbReloadAfterCv(res && res.analysis, file.name);
+          showToast('CV read: your profile has been filled in', 'success');
         } catch (err) {
-          if (titleEl) titleEl.textContent = `Error analyzing CV: ${err.message}`;
-          showToast(`Failed to parse CV: ${err.message}`, 'error');
+          if (titleEl) titleEl.textContent = 'Click to choose your CV';
+          showToast(`Could not read this CV: ${err.message}`, 'error');
         }
       };
       reader.readAsDataURL(file);
@@ -8933,88 +8908,91 @@
 
     async function triggerOnbMlAnalysis() {
       const text = document.getElementById('onbResumeText')?.value || '';
-      if (!text || text.length < 20) {
-        showToast('Please paste your CV text or upload a document first', 'warning');
-        return;
-      }
-
+      if (text.trim().length < 200) { showToast('Paste the full text of your CV first', 'warning'); return; }
       const btn = document.getElementById('btnOnbMlExtract');
-      if (btn) btn.textContent = 'Analyzing... ⏳';
-
+      if (btn) btn.textContent = 'Reading… ⏳';
       try {
+        await submitOnboardingAndLaunch(false, true);  // make sure a profile exists to attach the text to
         const res = await apiSend('/api/candidate/cv/quick_parse', 'POST', { raw_text: text });
-        if (res && res.analysis) {
-          const an = res.analysis;
-          if (Array.isArray(an.top_skills) && an.top_skills.length) {
-            an.top_skills.slice(0, 8).forEach(sk => {
-              const norm = sk.charAt(0).toUpperCase() + sk.slice(1);
-              if (!onbState.stack.includes(norm)) onbState.stack.push(norm);
-            });
-            renderOnbStack();
-          }
-          showToast(`Auto-detected ${an.top_skills?.length || 0} skills from CV text ✓`, 'success');
-        }
+        await _onbReloadAfterCv(res && res.analysis, 'Pasted text');
+        const an = (res && res.analysis) || {};
+        // Pasted text isn't auto-applied to the profile; offer everything as suggestions, fill empties.
+        if (!onbState.titles.length) onbState.titles = _onbUniq(an.target_roles || []).slice(0, 4);
+        if (!onbState.stack.length) onbState.stack = _onbUniq(an.top_skills || []).slice(0, 12);
+        if (!onbState.locations.length) onbState.locations = _onbUniq(an.target_locations || []);
+        const setIfEmpty = (id, val) => { const el = document.getElementById(id); if (el && !el.value && val) el.value = val; };
+        setIfEmpty('onbFullName', an.name); setIfEmpty('onbHeadline', an.headline); setIfEmpty('onbCurrentLocation', an.location);
+        if (an.experience_years && !(+document.getElementById('onbExpYears')?.value)) document.getElementById('onbExpYears').value = an.experience_years;
+        renderOnbTitles(); renderOnbStack(); renderOnbLocations();
+        showToast('CV text read ✓', 'success');
       } catch (err) {
-        showToast('ML analysis error: ' + err.message, 'error');
+        showToast('Could not read the text: ' + err.message, 'error');
       } finally {
-        if (btn) btn.textContent = '⚡ Auto-Detect Skills from CV';
+        if (btn) btn.textContent = 'Read this text';
       }
     }
 
-    async function submitOnboardingAndLaunch() {
-      const btnFinish = document.getElementById('onbBtnFinish');
-      if (btnFinish) {
-        btnFinish.disabled = true;
-        btnFinish.textContent = 'Saving setup... ⏳';
-      }
-
+    async function submitOnboardingAndLaunch(searchNow = false, quiet = false) {
       const getVal = id => document.getElementById(id)?.value?.trim() || '';
-
       const payload = {
-        name: getVal('onbFullName') || (currentUser && currentUser.full_name) || 'My Candidate Profile',
-        headline: getVal('onbHeadline') || 'Software Engineer',
-        target_titles: onbState.titles.length ? onbState.titles : ['Fullstack Developer'],
-        core_stack: onbState.stack.length ? onbState.stack : ['Python', 'JavaScript'],
-        target_locations: onbState.locations.length ? onbState.locations : ['Remote'],
-        experience_years: parseInt(getVal('onbExpYears') || '3', 10),
-        resume_text: getVal('onbResumeText') || onbState.resume_text,
+        name: getVal('onbFullName') || null,
+        headline: getVal('onbHeadline'),
+        current_location: getVal('onbCurrentLocation'),
+        target_titles: onbState.titles,
+        core_stack: onbState.stack,
+        target_locations: onbState.locations,
+        experience_years: parseInt(getVal('onbExpYears') || '0', 10) || 0,
         sender_name: getVal('onbSenderName') || getVal('onbFullName'),
         sender_email: getVal('onbSenderEmail'),
         smtp_host: getVal('onbSmtpHost') || 'smtp.gmail.com',
         smtp_port: parseInt(getVal('onbSmtpPort') || '587', 10),
         smtp_password: getVal('onbSmtpPass'),
-        alert_email: getVal('onbAlertEmail') || getVal('onbSenderEmail'),
-        min_match_score: parseInt(getVal('onbMinScoreSlider') || '65', 10),
+        alert_email: getVal('onbAlertEmail'),
         auto_apply_mode: document.getElementById('onbAutoApplyMode')?.value || 'draft',
       };
-
+      const pasted = getVal('onbResumeText');
+      if (pasted && !onbState.hasCv) payload.resume_text = pasted;
+      const fin = document.getElementById('onbBtnFinish');
+      const save = document.getElementById('onbBtnSave');
+      [fin, save].forEach(b => { if (b) b.disabled = true; });
+      const toggleWanted = !!document.getElementById('onbAutomationToggle')?.checked;  // read before reloading state
       try {
-        const res = await apiSend('/api/user/quick_onboard', 'POST', payload);
-        showToast(res.message || 'Onboarding setup complete! 🚀', 'success');
-
-        // Dismiss modal and banner
-        sessionStorage.setItem('onboarding_modal_shown', 'true');
-        sessionStorage.setItem('setup_banner_dismissed', 'true');
-        closeOnboardingModal(false);
-
-        // Refresh user session & profile
-        await initAuth();
-        await loadProfiles();
-        await loadUserSettings();
-
-        // Trigger immediate discovery pipeline to WOW the user!
-        showToast('Initiating first automated job discovery run... ⚡', 'info');
-        switchAppMode('jobs');
-        switchJobsTab('postings');
-        triggerJobPipeline();
-      } catch (err) {
-        showToast('Failed to save setup: ' + err.message, 'error');
-        if (btnFinish) {
-          btnFinish.disabled = false;
-          btnFinish.textContent = '⚡ Save & Launch My First Discovery!';
+        await apiSend('/api/user/quick_onboard', 'POST', payload);
+        if (quiet) return;
+        let st = await apiGet('/api/user/setup_status');
+        const wantAuto = toggleWanted && st.is_complete;
+        if (wantAuto !== !!st.automation_enabled) {
+          await apiSend('/api/user/automation', 'POST', { enabled: wantAuto });
+          st = await apiGet('/api/user/setup_status');
         }
+        _applySetupStatus(st);
+        await checkUserOnboardingStatus();
+        if (typeof loadProfiles === 'function') loadProfiles();
+        if (typeof loadUserSettings === 'function') loadUserSettings();
+        if (!st.is_complete) {
+          showToast('Saved. Still missing: ' + (st.missing || []).join(', '), 'warning');
+          openOnboardingModal(st);
+          return;
+        }
+        showToast(wantAuto ? 'Saved. Automation is on ✓' : 'Profile saved ✓', 'success');
+        if (searchNow) {
+          closeOnboardingModal(false);
+          switchAppMode('jobs');
+          switchJobsTab('postings');
+          triggerJobPipeline();
+        }
+      } catch (err) {
+        showToast('Could not save: ' + err.message, 'error');
+      } finally {
+        [fin, save].forEach(b => { if (b) b.disabled = false; });
+        updateOnbReadinessDisplay();
       }
     }
+
+    ['onbFullName', 'onbCurrentLocation', 'onbResumeText', 'onbSenderEmail', 'onbSmtpPass'].forEach(id => {
+      document.addEventListener('input', ev => { if (ev.target && ev.target.id === id) updateOnbReadinessDisplay(); });
+    });
+
 
     // Expose CV Studio & Profile Functions Globally
     window.uploadCvFromStudio = uploadCvFromStudio;
@@ -9041,6 +9019,8 @@
     window.addOnbCustomStack = addOnbCustomStack;
     window.removeOnbStack = removeOnbStack;
     window.toggleOnbLocation = toggleOnbLocation;
+    window.addOnbCustomLocation = addOnbCustomLocation;
+    window.removeOnbLocation = removeOnbLocation;
     window.handleOnbCvFileSelect = handleOnbCvFileSelect;
     window.triggerOnbMlAnalysis = triggerOnbMlAnalysis;
     window.submitOnboardingAndLaunch = submitOnboardingAndLaunch;
