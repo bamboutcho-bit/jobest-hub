@@ -1,8 +1,11 @@
 """Authenticated live admin/control dashboard for the job-search system."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import json
+import re
 import logging
 import os
 from pathlib import Path
@@ -96,6 +99,21 @@ def _auth(request: Request):
         except Exception:
             pass
     raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _is_admin(user) -> bool:
+    # user is None only for the dashboard Basic-auth operator account, which is an admin.
+    return user is None or getattr(user, "role", None) == "admin"
+
+
+def _can_read_owned(user, owner_id: int | None) -> bool:
+    """Read access: admins, the owner, or anyone for legacy rows without an owner (same rule as /api/jobs/{id})."""
+    return _is_admin(user) or owner_id is None or owner_id == user.id
+
+
+def _can_write_owned(user, owner_id: int | None) -> bool:
+    """Write access: admins or the owner only."""
+    return _is_admin(user) or (owner_id is not None and owner_id == user.id)
 
 
 def _aware(value: datetime | None) -> str | None:
@@ -355,8 +373,15 @@ def _cleanup_stale_runs() -> int:
 
 @app.on_event("startup")
 def startup():
-    if settings.startup_require_dashboard_password and not settings.dashboard_password and settings.app_environment.lower() == "production":
-        raise RuntimeError("DASHBOARD_PASSWORD must be configured in production")
+    if settings.startup_require_dashboard_password and settings.app_environment.lower() == "production":
+        problems = settings.insecure_production_settings()
+        if problems:
+            raise RuntimeError(
+                "Refusing to start in production with missing or default secrets: "
+                + ", ".join(problems)
+                + ". Set them in .env (generate values with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"),"
+                " or set APP_ENVIRONMENT=development for local use."
+            )
     init_db()
     _cleanup_stale_runs()
     root = logging.getLogger()
@@ -753,13 +778,22 @@ def api_jobs(
 
 
 @app.post("/api/jobs/re_evaluate_batch")
-def re_evaluate_batch_jobs(force_all: bool = True, _: bool = Depends(_auth)):
-    """Batch re-evaluate stored jobs using heuristic precision scorer to update continent, experience, degree, and visa fields."""
+def re_evaluate_batch_jobs(request: Request, force_all: bool = True, _: bool = Depends(_auth)):
+    """Batch re-evaluate the caller's stored jobs using heuristic precision scorer to update continent, experience, degree, and visa fields."""
+    from src.auth.service import get_current_user_optional
     from src.evaluation.heuristic_scorer import evaluate_heuristic
     from src.candidate.profile_manager import get_active_profile
+    user = get_current_user_optional(request)
     with get_session() as session:
-        profile = get_active_profile(session)
+        # Score only the caller's own jobs against the caller's own profile. Admins also cover
+        # legacy jobs without an owner, but never another user's jobs.
+        profile = get_active_profile(user_id=user.id if user else None, session=session)
         query = select(JobPosting)
+        if user is not None:
+            if _is_admin(user):
+                query = query.where(or_(JobPosting.user_id == user.id, JobPosting.user_id.is_(None)))
+            else:
+                query = query.where(JobPosting.user_id == user.id)
         if not force_all:
             query = query.where(or_(JobPosting.continent.is_(None), JobPosting.experience_level.is_(None)))
         jobs = session.scalars(query).all()
@@ -820,7 +854,7 @@ def api_job_screenshot(job_id: int, request: Request):
 
     with get_session() as session:
         job = session.get(JobPosting, job_id)
-        if not job:
+        if not job or not _can_read_owned(user, job.user_id):
             raise HTTPException(404, "Job not found")
         path = _resolve_screenshot_path(job.id, job.application_screenshot_path)
         if not path or not path.is_file():
@@ -831,6 +865,13 @@ def api_job_screenshot(job_id: int, request: Request):
 
 @app.post("/api/jobs/{job_id}/screenshot")
 async def api_upload_job_screenshot(job_id: int, request: Request, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
+    user = get_current_user_optional(request)
+    with get_session() as session:
+        job = session.get(JobPosting, job_id)
+        if not job or not _can_write_owned(user, job.user_id):
+            raise HTTPException(404, "Job not found")
+
     content_type = request.headers.get("content-type", "")
     image_bytes = None
     if "application/json" in content_type:
@@ -2002,8 +2043,13 @@ def delete_suppression(suppression_id: int, request: Request, _: bool = Depends(
 
 
 @app.get("/api/runs/{run_id}/events")
-def api_run_events(run_id: int, limit: int = 200, _: bool = Depends(_auth)):
+def api_run_events(run_id: int, request: Request, limit: int = 200, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
+    user = get_current_user_optional(request)
     with get_session() as session:
+        run = session.get(PipelineRun, run_id)
+        if not run or not _can_read_owned(user, run.user_id):
+            raise HTTPException(404, "Run not found")
         rows = session.scalars(select(PipelineRunEvent).where(PipelineRunEvent.run_id == run_id).order_by(desc(PipelineRunEvent.created_at)).limit(max(1, min(limit, 500)))).all()
         return [{"id": x.id, "phase": x.phase, "status": x.status, "message": x.message, "details": json.loads(x.details_json) if x.details_json else None, "created_at": _aware(x.created_at)} for x in reversed(rows)]
 
@@ -2522,8 +2568,6 @@ class LoginRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     id_token: str | None = None
-    email: str | None = None
-    name: str | None = None
 
 
 class CheckoutRequest(BaseModel):
@@ -2814,6 +2858,13 @@ def api_auth_login(request: Request, req: LoginRequest, response: Response):
         }
 
 
+@app.get("/api/auth/google/config")
+def api_auth_google_config():
+    """Public: the OAuth client ID the landing page needs to render Google sign-in."""
+    client_id = (settings.google_client_id or "").strip()
+    return {"enabled": bool(client_id), "client_id": client_id}
+
+
 @app.post("/api/auth/google")
 @limiter.limit("20/minute")
 def api_auth_google(request: Request, req: GoogleAuthRequest, response: Response):
@@ -2833,12 +2884,9 @@ def api_auth_google(request: Request, req: GoogleAuthRequest, response: Response
         full_name = google_data.get("name")
         sub = google_data.get("sub")
         avatar = google_data.get("picture")
-    elif req.email and "@" in req.email:
-        verified_email = req.email.strip().lower()
-        full_name = req.name or verified_email.split("@")[0]
-        sub = f"gmail_{hashlib.md5(verified_email.encode()).hexdigest()[:16]}"
     else:
-        raise HTTPException(400, "Google token or verified email required")
+        # Never accept a bare email address here: it would let anyone log in as any account.
+        raise HTTPException(400, "A Google ID token is required")
 
     with get_session() as session:
         user = session.scalar(select(User).where(User.email == verified_email))
@@ -6400,10 +6448,23 @@ def api_dynamic_stats(request: Request, _: bool = Depends(_auth)):
 # =========================================================================
 
 def _verify_n8n_secret(request: Request):
-    secret = os.environ.get("N8N_WEBHOOK_SECRET", "n8n-secret-token")
-    auth_header = request.headers.get("X-N8N-Secret") or request.headers.get("Authorization", "").replace("Bearer ", "")
-    if auth_header != secret:
-        raise HTTPException(status_code=401, detail="Invalid N8N Webhook Secret")
+    """Shared-secret check for every n8n webhook route.
+
+    Fails closed: with no N8N_WEBHOOK_SECRET configured the webhooks are disabled. The secret is
+    only read from headers (x-webhook-secret, X-N8N-Secret or Authorization: Bearer), never from
+    the query string, where it would end up in access logs.
+    """
+    expected = (settings.n8n_webhook_secret or "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="n8n webhooks are disabled: N8N_WEBHOOK_SECRET is not configured")
+    auth = request.headers.get("Authorization", "")
+    provided = (
+        request.headers.get("x-webhook-secret")
+        or request.headers.get("X-N8N-Secret")
+        or (auth[7:].strip() if auth.startswith("Bearer ") else "")
+    )
+    if not provided or not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid n8n webhook secret")
     return True
 
 
@@ -7061,18 +7122,7 @@ def _render_template(default_tab: str = "jobs", user: Any | None = None) -> str:
 # n8n Webhook & Dynamic Stats API
 # ---------------------------------------------------------------------------
 
-import os as _os
-_N8N_WEBHOOK_SECRET = _os.environ.get("N8N_WEBHOOK_SECRET", "")
-
-
-def _verify_n8n_secret(request: Request):
-    """Verify n8n webhook secret from header or query param."""
-    if not _N8N_WEBHOOK_SECRET:
-        return True  # No secret configured — allow all (dev mode)
-    token = request.headers.get("x-webhook-secret") or request.query_params.get("secret")
-    if not token or not secrets.compare_digest(token, _N8N_WEBHOOK_SECRET):
-        raise HTTPException(status_code=403, detail="Invalid webhook secret")
-    return True
+# _verify_n8n_secret is defined once, above the /api/webhooks/n8n routes.
 
 
 @app.get("/api/stats/dynamic")

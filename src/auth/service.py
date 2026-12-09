@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import time
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -24,10 +25,15 @@ logger = logging.getLogger(__name__)
 
 import threading
 
-# Secret key for HMAC token signing
-_AUTH_SECRET = os.environ.get("AUTH_SECRET_KEY") or hashlib.sha256(
-    (settings.dashboard_password + "_autohunt_secret_salt_2026").encode()
-).hexdigest()
+# Secret key for HMAC token signing. Never derive it from a password or a constant: anyone who
+# knows the derivation could mint admin tokens. Without AUTH_SECRET_KEY (development only; the
+# dashboard refuses to start in production) a random per-process key is used, so sessions end on restart.
+_AUTH_SECRET = settings.auth_secret_key or os.environ.get("AUTH_SECRET_KEY") or ""
+if not _AUTH_SECRET:
+    _AUTH_SECRET = secrets.token_hex(32)
+    logger.warning("AUTH_SECRET_KEY is not set: using a random key, sessions will not survive a restart.")
+
+_GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 
 _TOKEN_TTL_SECONDS = 7 * 24 * 3600  # 7 days session lifetime
 _http_basic = HTTPBasic(auto_error=False)
@@ -136,8 +142,12 @@ def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:
     """
     if not id_token:
         return None
+    client_id = (settings.google_client_id or "").strip()
+    if not client_id:
+        logger.warning("Google sign-in attempted but GOOGLE_CLIENT_ID is not configured")
+        return None
     try:
-        url = f"https://oauth2.googleapis.com/tokeninfo?id_token={id_token}"
+        url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"id_token": id_token})
         req = urllib.request.Request(url, headers={"User-Agent": "AutoHunt-Auth/1.0"})
         with urllib.request.urlopen(req, timeout=5) as response:
             data = json.loads(response.read().decode("utf-8"))
@@ -145,6 +155,16 @@ def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:
                 logger.warning("Google tokeninfo returned error: %s", data.get("error_description"))
                 return None
             
+            # The token must have been issued to THIS app: a token from any other site is rejected.
+            if data.get("aud") != client_id:
+                logger.warning("Google token audience mismatch (aud=%s)", data.get("aud"))
+                return None
+            if data.get("iss") not in _GOOGLE_ISSUERS:
+                logger.warning("Google token has unexpected issuer: %s", data.get("iss"))
+                return None
+            if not data.get("email"):
+                return None
+
             # Ensure email is present and verified
             email_verified = data.get("email_verified")
             if email_verified is not True and email_verified != "true":

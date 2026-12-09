@@ -3,6 +3,15 @@
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Values that ship in this repo's code, compose files and examples. Never valid in production.
+_KNOWN_DEFAULT_SECRETS = frozenset({
+    "changeme",
+    "local-admin-change-me",
+    "n8n-secret-token",
+    "REPLACE_WITH_YOUR_ADMIN_PASSWORD",
+    "REPLACE_WITH_A_LONG_RANDOM_DASHBOARD_PASSWORD",
+})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
@@ -22,6 +31,13 @@ class Settings(BaseSettings):
     # Admin account (synced on startup from .env)
     admin_email: str = "admin@autohunt.internal"
     admin_password: str = "changeme"
+
+    # Security secrets. Production refuses to start without AUTH_SECRET_KEY (see dashboard startup).
+    auth_secret_key: str = ""
+    # OAuth client ID from Google Cloud Console. Google sign-in is disabled when empty.
+    google_client_id: str = ""
+    # Shared secret for n8n webhooks. The webhooks are disabled (503) when empty.
+    n8n_webhook_secret: str = ""
 
     # AI: Multi-tier Hybrid (Gemini, Ollama, Claude, Heuristic)
     ai_provider: str = "ollama"
@@ -189,6 +205,19 @@ class Settings(BaseSettings):
     app_environment: str = "production"
     startup_require_dashboard_password: bool = True
     pipeline_interval_hours: int = 3
+
+    def insecure_production_settings(self) -> list[str]:
+        """Return the names of secrets left empty or at a known default value."""
+        problems: list[str] = []
+        if not self.auth_secret_key or len(self.auth_secret_key) < 32:
+            problems.append("AUTH_SECRET_KEY (must be at least 32 random characters)")
+        if not self.dashboard_password or self.dashboard_password in _KNOWN_DEFAULT_SECRETS:
+            problems.append("DASHBOARD_PASSWORD")
+        if not self.admin_password or self.admin_password in _KNOWN_DEFAULT_SECRETS:
+            problems.append("ADMIN_PASSWORD")
+        if self.n8n_webhook_secret and self.n8n_webhook_secret in _KNOWN_DEFAULT_SECRETS:
+            problems.append("N8N_WEBHOOK_SECRET")
+        return problems
 
     # Freelance & Client Acquisition Engine.
     freelance_enabled: bool = True

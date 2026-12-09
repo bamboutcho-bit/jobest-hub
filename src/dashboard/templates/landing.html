@@ -891,19 +891,23 @@
       }
     }
 
-    function triggerGoogleSignIn() {
-      // Simulate/trigger Google OAuth or mock verified Gmail flow
-      const email = prompt('Enter your verified Gmail address to sign in / log in:');
-      if (!email) return;
-      if (!email.toLowerCase().includes('@')) {
-        alert('Please enter a valid email address.');
-        return;
-      }
+    // Google Identity Services: the browser gets a signed ID token from Google and the server
+    // verifies it (signature, audience = our client ID, verified email) before creating a session.
+    let googleClientId = null;
+    let googleInitialized = false;
 
+    fetch('/api/auth/google/config').then(r => r.json()).then(cfg => {
+      googleClientId = cfg && cfg.enabled ? cfg.client_id : null;
+      if (!googleClientId) {
+        document.querySelectorAll('.btn-google').forEach(b => { b.disabled = true; b.title = 'Google sign-in is not configured on this server'; });
+      }
+    }).catch(() => {});
+
+    function handleGoogleCredential(resp) {
       fetch('/api/auth/google', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, name: email.split('@')[0] })
+        body: JSON.stringify({ id_token: resp.credential })
       }).then(r => r.json()).then(data => {
         if (data.ok) {
           window.location.href = '/app';
@@ -911,6 +915,22 @@
           alert('Google authentication error: ' + (data.detail || data.message));
         }
       }).catch(e => alert('Network error: ' + e.message));
+    }
+
+    function triggerGoogleSignIn() {
+      if (!googleClientId) {
+        alert('Google sign-in is not configured on this server. Please use email & password.');
+        return;
+      }
+      if (!window.google || !google.accounts || !google.accounts.id) {
+        alert('Google sign-in is still loading, please try again in a moment.');
+        return;
+      }
+      if (!googleInitialized) {
+        google.accounts.id.initialize({ client_id: googleClientId, callback: handleGoogleCredential });
+        googleInitialized = true;
+      }
+      google.accounts.id.prompt();
     }
 
     // Auto-check if already logged in (skip if explicitly logged out)
