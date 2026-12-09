@@ -290,6 +290,22 @@ Next time, just start it again; it opens in seconds. Press **Ctrl+C** in the ter
 - Several people can each register their own account on the same installation.
 
 
+### Also easy: with Docker (no Python needed)
+
+Install and start [Docker Desktop](https://www.docker.com/products/docker-desktop/), then in the project folder:
+
+- **Windows:** double-click `start-docker.bat`
+- **macOS / Linux:** `./start-docker.sh`
+- or by hand: `docker compose -f docker-compose.local.yml up -d --build`
+
+Open http://localhost:8080 and **Sign up**. No `.env` is needed: secrets are generated on first start and kept in a Docker volume along with the database and uploaded CVs, so everything survives restarts and updates.
+
+- Stop: `start-docker.bat stop` / `./start-docker.sh stop`
+- Update after downloading a new version: run the start script again (it rebuilds).
+- Automatic scans every few hours: `docker compose -f docker-compose.local.yml --profile scheduler up -d`
+- Another port: set `JOBESTHUB_PORT=8081` before starting.
+- Same safe defaults (draft only); put any overrides in an optional `.env`.
+
 ### Option A: Running with Docker (servers, all-in-one with Postgres + Ollama)
 
 Docker bundles PostgreSQL, Ollama local AI, Playwright Chromium, the background discovery engine, the inbox monitor, and the web dashboard in isolated containers.

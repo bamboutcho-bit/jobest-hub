@@ -34,3 +34,5 @@ candidate_data/*.doc
 .DS_Store
 .coverage
 htmlcov
+data
+uploads
