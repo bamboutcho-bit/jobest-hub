@@ -335,11 +335,14 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
             "description": desc_val,
         }
 
-    title = str(job.get("title") or "").strip()
-    company = str(job.get("company") or "Hiring Team").strip()
-    location = str(job.get("location") or "").strip()
+    from src.evaluation import match_rules as mr
+
+    title = mr.fix_mojibake(str(job.get("title") or "").strip())
+    company = mr.fix_mojibake(str(job.get("company") or "Hiring Team").strip())
+    location = mr.fix_mojibake(str(job.get("location") or "").strip())
     is_remote = bool(job.get("is_remote", False))
-    desc = str(job.get("raw_description") or job.get("description") or "").lower()
+    clean_desc = mr.clean_job_text(str(job.get("raw_description") or job.get("description") or ""))
+    desc = clean_desc.lower()
     full_text = f"{title.lower()} {company.lower()} {location.lower()} {desc}"
 
     # 1. Target Title Matching (with multilingual & spelling normalization)
@@ -356,17 +359,8 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
                   .replace("back end", "backend"))
 
     target_titles = profile.get("target_titles") or []
-    title_score = 0
-
-    for target in target_titles:
-        t_low = target.lower().replace("full-stack", "fullstack").replace("full stack", "fullstack").replace("back-end", "backend").replace("back end", "backend")
-        if t_low in norm_title or t_low in title_lower:
-            title_score = 35
-            break
-        words = [w for w in t_low.split() if len(w) > 3]
-        matches = sum(1 for w in words if w in norm_title or w in title_lower)
-        if words and (matches / len(words)) >= 0.5:
-            title_score = max(title_score, 25)
+    # A shared generic word ("Engineer", "Developer") is not a title match; the specialisation must match.
+    title_score, _matched_target = mr.title_fit(title, target_titles)
 
     # 2. Core Stack & Keywords Matching (with canonical variants and punctuation robustness)
     core_stack = profile.get("core_stack") or []
@@ -424,7 +418,12 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
                 matched_skills_lower.add(s_low)
                 matched_skills.append(skill)
 
-    skill_score = min(40, len(matched_skills) * 8)
+    # Generic tools (Git, Agile, CI/CD...) appear in almost every ad and count far less than specific skills.
+    skill_score = mr.weighted_skill_match([m.lower() for m in matched_skills])
+
+    # Primary programming language: a Python developer is not a fit for a Java/Spring role,
+    # however many tools (Docker, AWS, Kubernetes) the two share.
+    lang = mr.language_fit(title, f"{title} {clean_desc}", mr.candidate_languages(all_candidate_skills))
 
     # 3. Continent Classification
     continent = extract_continent(location, is_remote=is_remote, full_text=full_text)
@@ -467,16 +466,24 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
         if experience_level == "mid" or (experience_years_required and experience_years_required in (2, 3, 4, 5)):
             exp_score_mod = +20
         elif experience_level == "entry" or (experience_years_required is not None and experience_years_required <= 2):
-            exp_score_mod = +15  # Easily qualified for junior/entry
+            exp_score_mod = +5   # Qualified, but a step back from 3-5 years
         elif experience_level == "senior" or (experience_years_required and experience_years_required in (5, 6)):
-            exp_score_mod = +5   # Borderline senior is approachable for 4y exp
+            exp_score_mod = -5   # Borderline: a stretch for 3-5 years, not a bonus
         elif experience_level == "lead" or (experience_years_required and experience_years_required >= 8):
-            exp_score_mod = -20
+            exp_score_mod = -25
     elif candidate_seniority in ("senior", "lead"):
         if experience_level in ("senior", "lead"):
             exp_score_mod = +20
         elif experience_level == "mid":
             exp_score_mod = +15
+
+    # Years asked for far beyond the candidate's (e.g. "10+ years" for someone with 4)
+    if experience_years_required and candidate_exp_years:
+        gap = experience_years_required - candidate_exp_years
+        if gap >= 5:
+            exp_score_mod = min(exp_score_mod, -25)
+        elif gap >= 3:
+            exp_score_mod = min(exp_score_mod, -15)
 
     # 6. Degree Requirement & Candidate Matching
     deg_res = extract_degree_requirement(full_text)
@@ -504,7 +511,50 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
         if neg.lower() in full_text:
             neg_penalty += 25
 
-    total_score = max(0, min(100, title_score + skill_score + exp_score_mod + deg_score_mod - neg_penalty))
+    # 8. Location eligibility: "US only", "must reside in the EU", work authorization, on-site abroad
+    loc = mr.location_fit(
+        location=location, text=clean_desc, is_remote=is_remote, visa_category=visa_category,
+        candidate_location=str(profile.get("current_location") or ""),
+        target_locations=profile.get("target_locations") or [],
+    )
+
+    # Internships / apprenticeships are not for candidates who already have years of experience
+    internship = bool(re.search(r"\b(intern|internship|stage|stagiaire|trainee|apprenti|alternance|werkstudent|praktikum)\b", title.lower()))
+    internship_mismatch = internship and candidate_seniority != "entry"
+
+    # Many boards (LinkedIn without LINKEDIN_FETCH_DESCRIPTION) give no description: judge the title only,
+    # with a neutral skill estimate when the title itself confirms the candidate's language.
+    title_only = len(clean_desc) < 200
+    if title_only and skill_score < 16 and lang.match:
+        skill_score = 16.0
+
+    # 9. People-management roles for candidates who don't target them
+    management_mismatch = mr.is_management_role(title) and not mr.wants_management(target_titles)
+
+    if lang.mismatch:
+        lang_mod = -20 if lang.source == "description" else 0  # title-level mismatch is handled by the cap below
+    elif lang.partial:
+        lang_mod = -10
+    elif lang.match:
+        lang_mod = +10  # the job's main language is the candidate's
+    else:
+        lang_mod = 0
+    raw_score = title_score + skill_score + exp_score_mod + deg_score_mod - neg_penalty - loc.penalty + lang_mod
+    total_score = int(round(max(0, min(100, raw_score))))
+    # Hard caps: these make a job a non-match whatever else lines up. They are returned too, so an
+    # AI-provider score can be held to the same eligibility rules (see claude_client.evaluate_job).
+    caps: list[tuple[int, str]] = []
+    if lang.mismatch:
+        caps.append((40 if lang.source == "title" else 55, lang.reason))
+    if management_mismatch:
+        caps.append((45, "🔴 People-management role"))
+    if internship_mismatch:
+        caps.append((40, "🔴 Internship (you have experience)"))
+    if not loc.eligible:
+        caps.append((25, loc.reason))
+    score_cap = min((c for c, _ in caps), default=None)
+    if score_cap is not None:
+        total_score = min(total_score, score_cap)
 
     reasons: list[str] = []
     if candidate_seniority == "entry" and (experience_level == "entry" or (experience_years_required is not None and experience_years_required <= 2)):
@@ -514,6 +564,21 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
     elif candidate_seniority == "mid" and (experience_level in ("mid", "entry") or (experience_years_required and experience_years_required in (1, 2, 3, 4, 5))):
         reasons.append("🟢 Experience Level Match")
     
+    if lang.reason:
+        reasons.insert(0, lang.reason)
+    if loc.reason:
+        reasons.insert(0, loc.reason)
+    if management_mismatch:
+        reasons.insert(0, "🔴 People-management role")
+    if internship_mismatch:
+        reasons.insert(0, "🔴 Internship (you have experience)")
+    if title_only:
+        reasons.append("⚪ No job description: scored on title only")
+    if experience_level == "lead" and candidate_seniority in ("entry", "mid"):
+        reasons.append("🔴 Lead-level role")
+    elif experience_years_required and candidate_exp_years and experience_years_required - candidate_exp_years >= 3:
+        reasons.append(f"🔴 Asks for {experience_years_required}+ years")
+
     if visa_category == "restricted":
         reasons.append("⚠️ Restricted Work Authorization (No Visa)")
     elif visa_category == "sponsored":
@@ -575,6 +640,8 @@ def evaluate_heuristic(job: dict[str, Any], profile: dict[str, Any] | None = Non
     return {
         "score": total_score,
         "match_score": total_score,
+        "score_cap": score_cap,
+        "cap_reasons": [r for _, r in caps],
         "reason": reason_str,
         "continent": continent,
         "experience_level": experience_level,
