@@ -23,6 +23,22 @@ from src.storage.models import JobPosting, PipelineStage, User
 client = TestClient(app)
 
 
+def _admin_client() -> TestClient:
+    """These endpoints require login; an admin also sees the ownerless jobs the tests create."""
+    import uuid
+    from src.auth.service import create_session_token
+    from src.storage.models import UserRole
+    with get_session() as session:
+        admin = User(email=f"telemetry_admin_{uuid.uuid4().hex[:8]}@example.com", full_name="Admin",
+                     role=UserRole.ADMIN.value, is_active=True)
+        session.add(admin)
+        session.commit()
+        token = create_session_token(admin.id, admin.email, admin.role)
+    c = TestClient(app)
+    c.headers["Authorization"] = f"Bearer {token}"
+    return c
+
+
 def test_ttl_cache_in_memory_behavior():
     cache = TTLCache(default_ttl=0.2, max_items=10)
     cache.set("user:1:summary", {"total": 42})
@@ -67,6 +83,7 @@ def test_unified_cache_manager_graceful_fallback():
 
 
 def test_system_metrics_endpoint():
+    client = _admin_client()
     resp = client.get("/api/system/metrics")
     assert resp.status_code == 200
     data = resp.json()
@@ -79,6 +96,7 @@ def test_system_metrics_endpoint():
 
 def test_cursor_based_jobs_pagination():
     import uuid
+    client = _admin_client()
     u = uuid.uuid4().hex[:8]
     with get_session() as session:
         # Create 3 jobs for testing pagination

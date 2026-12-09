@@ -120,6 +120,16 @@ def evaluate_job(job: Any, *, profile: dict[str, Any] | None = None, session=Non
     except (TypeError, ValueError) as exc:
         raise EvaluationParseError("match_score must be an integer") from exc
 
+    # Eligibility rules (location restrictions, wrong primary language, management, internships)
+    # apply to AI-provider scores too: a model may rate a "US only" or Java role highly for a Python dev.
+    if evaluation_method == "ai":
+        rules = evaluate_heuristic(job, profile)
+        cap = rules.get("score_cap")
+        if cap is not None and result["match_score"] > cap:
+            result["match_score"] = cap
+            prefix = " · ".join(rules.get("cap_reasons") or [])
+            result["reason"] = f"{prefix} · {result.get('reason') or ''}".strip(" ·")
+
     result["visa_sponsorship_detected"] = bool(result["visa_sponsorship_detected"])
     if not isinstance(result["key_skills_matched"], list):
         result["key_skills_matched"] = [str(result["key_skills_matched"])]
@@ -129,7 +139,7 @@ def evaluate_job(job: Any, *, profile: dict[str, Any] | None = None, session=Non
     from src.outreach.safety import is_inverted_perspective, has_unresolved_placeholders
     from src.application.auto_apply import sanitize_application_text, _clean_sender_name
 
-    sender = _clean_sender_name()
+    sender = _clean_sender_name(profile)
     company = str(job.get("company") or "")
     title = str(job.get("title") or "")
     heuristic_res = None

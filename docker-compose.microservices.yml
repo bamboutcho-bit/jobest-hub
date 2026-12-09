@@ -83,7 +83,7 @@ services:
       PLAYWRIGHT_WS_ENDPOINT: ${PLAYWRIGHT_WS_ENDPOINT:-ws://browser:3000/browser}
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-production}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-local-admin-change-me}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
     command: ["python", "scripts/run_pipeline.py", "--loop"]
     read_only: true
     tmpfs:
@@ -145,7 +145,7 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-production}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-local-admin-change-me}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
     command: ["python", "scripts/dashboard.py"]
     ports:
       - "8080:8080"

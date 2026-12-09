@@ -99,6 +99,39 @@ SUCCESS_MARKERS = (
 )
 
 
+def _owner_may_use_operator_cookie(owner_id: int | None) -> bool:
+    """The .env LINKEDIN_COOKIE / INDEED_COOKIE belong to the operator: only ownerless or admin-owned jobs may use them."""
+    if owner_id is None:
+        return True
+    try:
+        from src.storage.db import get_session
+        from src.storage.models import User, UserRole
+        with get_session() as s:
+            owner = s.get(User, owner_id)
+            return bool(owner and owner.role == UserRole.ADMIN.value)
+    except Exception as exc:
+        logger.warning("Could not resolve job owner role, refusing operator cookie: %s", exc)
+        return False
+
+
+def _owner_session_cookie(owner_id, profile, u_cfg: dict, key: str, env_key: str, operator_value: str) -> str:
+    """Session cookie for the job's owner. Never falls back to another user's account.
+
+    get_user_effective_settings fills `key` with the operator's .env value when the user has none,
+    so that value only counts as the user's own when it differs from the operator's.
+    """
+    own = (
+        ((profile or {}).get(key) if isinstance(profile, dict) else None)
+        or (u_cfg.get("custom_env") or {}).get(env_key)
+        or (u_cfg.get(key) if u_cfg.get(key) != operator_value else "")
+    )
+    if own:
+        return own
+    if operator_value and _owner_may_use_operator_cookie(owner_id):
+        return operator_value
+    return ""
+
+
 def _is_confirmation_url(url: str | None) -> bool:
     if not url:
         return False
@@ -562,8 +595,8 @@ def apply_via_browser(job_record: dict, session=None, profile: dict | None = Non
     if auto_indeed is None:
         auto_indeed = getattr(settings, "auto_apply_indeed_enabled", True)
 
-    li_cookie = (profile.get("linkedin_cookie") if profile else None) or u_cfg.get("linkedin_cookie") or (u_cfg.get("custom_env") or {}).get("LINKEDIN_COOKIE") or getattr(settings, "linkedin_cookie", "")
-    ind_cookie = (profile.get("indeed_cookie") if profile else None) or u_cfg.get("indeed_cookie") or (u_cfg.get("custom_env") or {}).get("INDEED_COOKIE") or getattr(settings, "indeed_cookie", "")
+    li_cookie = _owner_session_cookie(job_record.get("user_id"), profile, u_cfg, "linkedin_cookie", "LINKEDIN_COOKIE", settings.linkedin_cookie)
+    ind_cookie = _owner_session_cookie(job_record.get("user_id"), profile, u_cfg, "indeed_cookie", "INDEED_COOKIE", settings.indeed_cookie)
 
     # If it is a job board URL, only proceed if portal automation is enabled for it
     if is_board_url(url):
@@ -702,19 +735,9 @@ def apply_via_browser(job_record: dict, session=None, profile: dict | None = Non
                     pass
 
                 if is_linkedin:
-                    li_cookie = (profile.get("linkedin_cookie") if profile else None) or u_cfg.get("linkedin_cookie") or (u_cfg.get("custom_env") or {}).get("LINKEDIN_COOKIE") or getattr(settings, "linkedin_cookie", "")
-                    if not li_cookie:
-                        try:
-                            from src.storage.user_settings import get_user_effective_settings
-                            from src.storage.db import get_session
-                            from src.storage.models import User, UserRole
-                            with get_session() as s_adm:
-                                adm = s_adm.scalar(select(User).where(User.role == UserRole.ADMIN.value).order_by(User.id))
-                                if adm:
-                                    adm_cfg = get_user_effective_settings(user_id=adm.id)
-                                    li_cookie = adm_cfg.get("linkedin_cookie") or (adm_cfg.get("custom_env") or {}).get("LINKEDIN_COOKIE") or ""
-                        except Exception:
-                            pass
+                    li_cookie = _owner_session_cookie(
+                        job_record.get("user_id"), profile, u_cfg, "linkedin_cookie", "LINKEDIN_COOKIE", settings.linkedin_cookie
+                    )
 
                     if li_cookie:
                         cookie_val = li_cookie.strip()
@@ -744,19 +767,9 @@ def apply_via_browser(job_record: dict, session=None, profile: dict | None = Non
                             logger.warning("Could not set LinkedIn cookie: %s", c_err)
 
                 if is_indeed:
-                    ind_cookie = (profile.get("indeed_cookie") if profile else None) or u_cfg.get("indeed_cookie") or (u_cfg.get("custom_env") or {}).get("INDEED_COOKIE") or getattr(settings, "indeed_cookie", "")
-                    if not ind_cookie:
-                        try:
-                            from src.storage.user_settings import get_user_effective_settings
-                            from src.storage.db import get_session
-                            from src.storage.models import User, UserRole
-                            with get_session() as s_adm:
-                                adm = s_adm.scalar(select(User).where(User.role == UserRole.ADMIN.value).order_by(User.id))
-                                if adm:
-                                    adm_cfg = get_user_effective_settings(user_id=adm.id)
-                                    ind_cookie = adm_cfg.get("indeed_cookie") or (adm_cfg.get("custom_env") or {}).get("INDEED_COOKIE") or ""
-                        except Exception:
-                            pass
+                    ind_cookie = _owner_session_cookie(
+                        job_record.get("user_id"), profile, u_cfg, "indeed_cookie", "INDEED_COOKIE", settings.indeed_cookie
+                    )
 
                     if ind_cookie:
                         cookie_val = ind_cookie.strip()
@@ -1288,7 +1301,7 @@ def _handle_indeed_portal(page, job_record: dict, profile: dict | None, resume: 
         try:
             from src.storage.user_settings import get_user_effective_settings
             u_cfg = get_user_effective_settings(user_id=job_record.get("user_id"))
-            ind_cookie = u_cfg.get("indeed_cookie") or (u_cfg.get("custom_env") or {}).get("INDEED_COOKIE") or getattr(settings, "indeed_cookie", "")
+            ind_cookie = _owner_session_cookie(job_record.get("user_id"), profile, u_cfg, "indeed_cookie", "INDEED_COOKIE", settings.indeed_cookie)
         except Exception:
             ind_cookie = ""
 

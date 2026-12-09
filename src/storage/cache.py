@@ -255,11 +255,12 @@ def invalidate_freelance_cache(user_id: Optional[int] = None) -> None:
 
 
 def invalidate_outbound_cache(user_id: Optional[int] = None) -> None:
-    """Invalidate outbound stats cache."""
-    if user_id is not None:
-        app_cache.invalidate(f"outbound_stats:{user_id}")
-    else:
-        app_cache.invalidate("outbound_stats:")
+    """Invalidate outbound stats cache.
+
+    Clears every outbound_stats entry, not only this user's: admin and all-users views
+    aggregate every user's applications, so they go stale too when one user's data changes.
+    """
+    app_cache.invalidate("outbound_stats:")
 
 
 def invalidate_stats_cache(user_id: Optional[int] = None) -> None:

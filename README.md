@@ -1,4 +1,4 @@
-# 🚀 AutoHunt: Autonomous AI Job Search & Freelance Acquisition Platform
+# 🚀 JoBestHub: Autonomous AI Job Search & Freelance Acquisition Platform
 
 An enterprise-grade, autonomous 24/7 job discovery, AI evaluation, client acquisition, and auto-apply platform. Built with a modern Python architecture, **AutoHunt** enables every registered user to manage their own candidate profile and CV directly in the web dashboard, generates company-dedicated motivation letters in Microsoft Word (`.docx`) format, and dispatches job applications with dual document attachments.
 
@@ -271,7 +271,26 @@ graph TD
 
 ## 🚀 Quick Start Guide
 
-### Option A: Running with Docker (Recommended)
+### Easiest: one command (Windows, macOS, Linux)
+
+You only need **Python 3.10+** ([download](https://www.python.org/downloads/); on Windows tick *"Add python.exe to PATH"*).
+
+1. Get the code: `git clone https://github.com/bamboutcho-bit/jobest-hub.git`, or on GitHub click **Code → Download ZIP** and unzip it.
+2. Start it:
+   - **Windows:** double-click `start.bat`
+   - **macOS / Linux:** run `./start.sh` in the folder
+3. The first run installs everything (a few minutes), asks for your email and a password, then opens the app in your browser.
+4. In the app: upload your CV → **Analyze** → **Sync** to fill your profile → run a job scan.
+
+Next time, just start it again; it opens in seconds. Press **Ctrl+C** in the terminal window to stop.
+
+- Your data stays on your computer: a local database in `data/`, settings in `.env`.
+- **Safe by default:** applications are only *drafted*. Nothing is sent until you set `AUTO_APPLY_MODE=send` and configure email in `.env`.
+- Options: `--scheduler` (scan for new jobs every few hours while running), `--port 8081`, `--reset-password`, `--no-browser`.
+- Several people can each register their own account on the same installation.
+
+
+### Option A: Running with Docker (servers, all-in-one with Postgres + Ollama)
 
 Docker bundles PostgreSQL, Ollama local AI, Playwright Chromium, the background discovery engine, the inbox monitor, and the web dashboard in isolated containers.
 

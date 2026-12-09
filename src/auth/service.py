@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import time
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -18,16 +19,21 @@ from sqlalchemy import select
 
 from config.settings import settings
 from src.storage.db import get_session
-from src.storage.models import User, UserRole
+from src.storage.models import RevokedSession, User, UserRole
 
 logger = logging.getLogger(__name__)
 
 import threading
 
-# Secret key for HMAC token signing
-_AUTH_SECRET = os.environ.get("AUTH_SECRET_KEY") or hashlib.sha256(
-    (settings.dashboard_password + "_autohunt_secret_salt_2026").encode()
-).hexdigest()
+# Secret key for HMAC token signing. Never derive it from a password or a constant: anyone who
+# knows the derivation could mint admin tokens. Without AUTH_SECRET_KEY (development only; the
+# dashboard refuses to start in production) a random per-process key is used, so sessions end on restart.
+_AUTH_SECRET = settings.auth_secret_key or os.environ.get("AUTH_SECRET_KEY") or ""
+if not _AUTH_SECRET:
+    _AUTH_SECRET = secrets.token_hex(32)
+    logger.warning("AUTH_SECRET_KEY is not set: using a random key, sessions will not survive a restart.")
+
+_GOOGLE_ISSUERS = {"accounts.google.com", "https://accounts.google.com"}
 
 _TOKEN_TTL_SECONDS = 7 * 24 * 3600  # 7 days session lifetime
 _http_basic = HTTPBasic(auto_error=False)
@@ -108,8 +114,8 @@ def create_session_token(user_id: int, email: str, role: str) -> str:
     return f"{payload_b64}.{sig_b64}"
 
 
-def decode_session_token(token: str) -> Optional[dict[str, Any]]:
-    """Decode and cryptographically verify a session token. Returns payload dict or None if invalid/expired."""
+def _verify_token_signature(token: str) -> Optional[dict[str, Any]]:
+    """Check signature and expiry only. Returns the payload, or None if invalid/expired."""
     if not token or "." not in token:
         return None
     try:
@@ -129,6 +135,65 @@ def decode_session_token(token: str) -> Optional[dict[str, Any]]:
         return None
 
 
+def _is_revoked(jti: str) -> bool:
+    with get_session() as session:
+        return session.scalar(select(RevokedSession.id).where(RevokedSession.jti == jti)) is not None
+
+
+def decode_session_token(token: str) -> Optional[dict[str, Any]]:
+    """Decode and cryptographically verify a session token.
+
+    Returns the payload, or None if the token is invalid, expired or was revoked by a logout.
+    """
+    payload = _verify_token_signature(token)
+    if not payload:
+        return None
+    jti = payload.get("rnd")
+    if not jti:
+        return None  # every token we issue carries an id; without one it cannot be revoked
+    try:
+        if _is_revoked(jti):
+            return None
+    except Exception as exc:
+        # Fail closed: if we cannot tell whether the session was revoked, do not accept it.
+        logger.warning("Could not check session revocation: %s", exc)
+        return None
+    return payload
+
+
+def revoke_session_token(token: str | None) -> bool:
+    """Invalidate a session token on the server so it stops working everywhere, even if a copy was kept.
+
+    Returns True if a valid token was revoked. Invalid or expired tokens are ignored.
+    """
+    payload = _verify_token_signature(token or "")
+    if not payload or not payload.get("rnd"):
+        return False
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    with get_session() as session:
+        # Housekeeping: drop rows for tokens that have expired anyway.
+        session.query(RevokedSession).filter(RevokedSession.expires_at < now.replace(tzinfo=None)).delete(
+            synchronize_session=False
+        )
+        if not session.scalar(select(RevokedSession.id).where(RevokedSession.jti == payload["rnd"])):
+            session.add(RevokedSession(
+                jti=payload["rnd"],
+                user_id=payload.get("uid"),
+                expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc).replace(tzinfo=None),
+            ))
+        session.commit()
+    return True
+
+
+def session_token_from_request(request: Request) -> Optional[str]:
+    """The session token a request carries, from the Authorization: Bearer header or the session cookie."""
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        return auth_header[7:].strip() or None
+    return request.cookies.get("session_token") or None
+
+
 def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:
     """Verify a Google OAuth2 / Google Identity Services ID token via Google's tokeninfo API.
     
@@ -136,8 +201,12 @@ def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:
     """
     if not id_token:
         return None
+    client_id = (settings.google_client_id or "").strip()
+    if not client_id:
+        logger.warning("Google sign-in attempted but GOOGLE_CLIENT_ID is not configured")
+        return None
     try:
-        url = f"https://oauth2.googleapis.com/tokeninfo?id_token={id_token}"
+        url = "https://oauth2.googleapis.com/tokeninfo?" + urllib.parse.urlencode({"id_token": id_token})
         req = urllib.request.Request(url, headers={"User-Agent": "AutoHunt-Auth/1.0"})
         with urllib.request.urlopen(req, timeout=5) as response:
             data = json.loads(response.read().decode("utf-8"))
@@ -145,6 +214,16 @@ def verify_google_id_token(id_token: str) -> Optional[dict[str, Any]]:
                 logger.warning("Google tokeninfo returned error: %s", data.get("error_description"))
                 return None
             
+            # The token must have been issued to THIS app: a token from any other site is rejected.
+            if data.get("aud") != client_id:
+                logger.warning("Google token audience mismatch (aud=%s)", data.get("aud"))
+                return None
+            if data.get("iss") not in _GOOGLE_ISSUERS:
+                logger.warning("Google token has unexpected issuer: %s", data.get("iss"))
+                return None
+            if not data.get("email"):
+                return None
+
             # Ensure email is present and verified
             email_verified = data.get("email_verified")
             if email_verified is not True and email_verified != "true":

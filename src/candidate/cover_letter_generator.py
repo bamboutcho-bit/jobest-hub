@@ -39,16 +39,10 @@ def build_company_motivation_letter_text(
 
     # Candidate details
     p = profile or {}
+    # Only the candidate's own name; never a global profile or a hard-coded person.
     candidate_name = _clean_str(p.get("name") or "")
-    if not candidate_name or candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
-        try:
-            from src.candidate.profile_manager import get_active_profile
-            ap = get_active_profile()
-            candidate_name = _clean_str(ap.get("name") or "")
-        except Exception:
-            candidate_name = ""
-    if not candidate_name or candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
-        candidate_name = "Hamza Oukhouya"
+    if candidate_name.lower() in ("candidate", "python ai architect", "ss", "unknown"):
+        candidate_name = ""
     if " - " in candidate_name:
         candidate_name = candidate_name.split(" - ")[0].strip()
     headline = _clean_str(p.get("headline") or "Software Engineer")

@@ -125,7 +125,7 @@ services:
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-production}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-local-admin-change-me}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
     command: ["python", "scripts/run_pipeline.py", "--loop"]
     read_only: true
     tmpfs:
@@ -191,8 +191,8 @@ services:
       APP_ENVIRONMENT: ${APP_ENVIRONMENT:-production}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       DASHBOARD_USERNAME: ${DASHBOARD_USERNAME:-admin}
-      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-local-admin-change-me}
-      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-n8n-secret-token}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      N8N_WEBHOOK_SECRET: ${N8N_WEBHOOK_SECRET:-}
     command: ["python", "scripts/dashboard.py"]
     ports:
       - "8080:8080"

@@ -21,11 +21,14 @@ def setup_test_db():
 
 
 def test_profile_lifecycle():
+    import uuid
     with get_session() as session:
-        # Create a new custom profile
+        # Profile #1 is the protected primary profile; tests/conftest.py seeds it on a fresh database,
+        # so the profile created below is an ordinary one that can be deleted.
+        # Create a new custom profile (unique name so reruns on the same database don't collide)
         created = create_profile(
             data={
-                "name": "Python AI Architect",
+                "name": f"Python AI Architect {uuid.uuid4().hex[:6]}",
                 "headline": "Senior Python & Generative AI Engineer",
                 "target_titles": ["AI Engineer", "Python Backend Developer"],
                 "core_stack": ["Python", "FastAPI", "PyTorch", "Docker"],
@@ -39,13 +42,13 @@ def test_profile_lifecycle():
         )
 
         assert created["id"] is not None
-        assert created["name"] == "Python AI Architect"
+        assert created["name"].startswith("Python AI Architect")
         assert "AI Engineer" in created["target_titles"]
         assert "rag" in created["keywords"]
 
         # List profiles — use keyword arg to avoid confusion with user_id
         profiles = list_profiles(session=session)
-        assert any(p["name"] == "Python AI Architect" for p in profiles)
+        assert any(p["name"] == created["name"] for p in profiles)
 
         # Switch active profile
         activated = set_active_profile(created["id"], session=session)
@@ -53,7 +56,7 @@ def test_profile_lifecycle():
 
         active = get_active_profile(session=session)
         assert active["id"] == created["id"]
-        assert active["name"] == "Python AI Architect"
+        assert active["name"] == created["name"]
 
         # Update profile
         updated = update_profile(
@@ -202,8 +205,12 @@ def test_user_cv_generation_and_upload():
             session=session
         )
         assert up_res["ok"] is True
-        assert "uploads" in up_res["resume_path"].replace("\\", "/")
-        assert os.path.exists(up_res["resume_path"])
+        # A .txt CV is kept as .txt (never renamed to .pdf, which would attach a broken PDF to applications);
+        # its text is read, and a real PDF is generated from the profile when one is needed.
+        assert up_res["filename"] == "jane_custom_cv.txt"
+        assert up_res["resume_path"] is None
+        assert up_res["text_length"] > 0
+        assert "Terraform" in up_res["analysis"]["top_skills"]
 
         # 3. Clean up
         try:

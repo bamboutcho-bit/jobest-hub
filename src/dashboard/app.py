@@ -1,8 +1,11 @@
 """Authenticated live admin/control dashboard for the job-search system."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import html
 import json
+import re
 import logging
 import os
 from pathlib import Path
@@ -96,6 +99,21 @@ def _auth(request: Request):
         except Exception:
             pass
     raise HTTPException(status_code=401, detail="Unauthorized", headers={"WWW-Authenticate": "Bearer"})
+
+
+def _is_admin(user) -> bool:
+    # user is None only for the dashboard Basic-auth operator account, which is an admin.
+    return user is None or getattr(user, "role", None) == "admin"
+
+
+def _can_read_owned(user, owner_id: int | None) -> bool:
+    """Read access: admins, the owner, or anyone for legacy rows without an owner (same rule as /api/jobs/{id})."""
+    return _is_admin(user) or owner_id is None or owner_id == user.id
+
+
+def _can_write_owned(user, owner_id: int | None) -> bool:
+    """Write access: admins or the owner only."""
+    return _is_admin(user) or (owner_id is not None and owner_id == user.id)
 
 
 def _aware(value: datetime | None) -> str | None:
@@ -355,8 +373,15 @@ def _cleanup_stale_runs() -> int:
 
 @app.on_event("startup")
 def startup():
-    if settings.startup_require_dashboard_password and not settings.dashboard_password and settings.app_environment.lower() == "production":
-        raise RuntimeError("DASHBOARD_PASSWORD must be configured in production")
+    if settings.startup_require_dashboard_password and settings.app_environment.lower() == "production":
+        problems = settings.insecure_production_settings()
+        if problems:
+            raise RuntimeError(
+                "Refusing to start in production with missing or default secrets: "
+                + ", ".join(problems)
+                + ". Set them in .env (generate values with: python -c \"import secrets; print(secrets.token_urlsafe(48))\"),"
+                " or set APP_ENVIRONMENT=development for local use."
+            )
     init_db()
     _cleanup_stale_runs()
     root = logging.getLogger()
@@ -753,13 +778,22 @@ def api_jobs(
 
 
 @app.post("/api/jobs/re_evaluate_batch")
-def re_evaluate_batch_jobs(force_all: bool = True, _: bool = Depends(_auth)):
-    """Batch re-evaluate stored jobs using heuristic precision scorer to update continent, experience, degree, and visa fields."""
+def re_evaluate_batch_jobs(request: Request, force_all: bool = True, _: bool = Depends(_auth)):
+    """Batch re-evaluate the caller's stored jobs using heuristic precision scorer to update continent, experience, degree, and visa fields."""
+    from src.auth.service import get_current_user_optional
     from src.evaluation.heuristic_scorer import evaluate_heuristic
     from src.candidate.profile_manager import get_active_profile
+    user = get_current_user_optional(request)
     with get_session() as session:
-        profile = get_active_profile(session)
+        # Score only the caller's own jobs against the caller's own profile. Admins also cover
+        # legacy jobs without an owner, but never another user's jobs.
+        profile = get_active_profile(user_id=user.id if user else None, session=session)
         query = select(JobPosting)
+        if user is not None:
+            if _is_admin(user):
+                query = query.where(or_(JobPosting.user_id == user.id, JobPosting.user_id.is_(None)))
+            else:
+                query = query.where(JobPosting.user_id == user.id)
         if not force_all:
             query = query.where(or_(JobPosting.continent.is_(None), JobPosting.experience_level.is_(None)))
         jobs = session.scalars(query).all()
@@ -820,7 +854,7 @@ def api_job_screenshot(job_id: int, request: Request):
 
     with get_session() as session:
         job = session.get(JobPosting, job_id)
-        if not job:
+        if not job or not _can_read_owned(user, job.user_id):
             raise HTTPException(404, "Job not found")
         path = _resolve_screenshot_path(job.id, job.application_screenshot_path)
         if not path or not path.is_file():
@@ -831,6 +865,13 @@ def api_job_screenshot(job_id: int, request: Request):
 
 @app.post("/api/jobs/{job_id}/screenshot")
 async def api_upload_job_screenshot(job_id: int, request: Request, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
+    user = get_current_user_optional(request)
+    with get_session() as session:
+        job = session.get(JobPosting, job_id)
+        if not job or not _can_write_owned(user, job.user_id):
+            raise HTTPException(404, "Job not found")
+
     content_type = request.headers.get("content-type", "")
     image_bytes = None
     if "application/json" in content_type:
@@ -882,8 +923,9 @@ async def api_upload_job_screenshot(job_id: int, request: Request, _: bool = Dep
         job.application_screenshot_path = str(path)
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -964,8 +1006,9 @@ def update_stage(job_id: int, payload: StageUpdate, request: Request, _: bool = 
                 logging.getLogger("src.dashboard").debug("Failed to send stage change Telegram alert: %s", e)
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -1034,8 +1077,9 @@ def record_job_application(job_id: int, payload: RecordApplicationPayload, reque
 
         session.commit()
 
-        from src.storage.cache import invalidate_summary_cache
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
         invalidate_summary_cache(uid)
+        invalidate_outbound_cache(uid)
         try:
             from src.notifications.hub import notification_hub
             notification_hub.broadcast_sync(
@@ -1124,6 +1168,9 @@ def record_external_outreach(payload: RecordExternalOutreachPayload, request: Re
             user_app.status = payload.status or "submitted"
 
         session.commit()
+        from src.storage.cache import invalidate_outbound_cache, invalidate_summary_cache
+        invalidate_summary_cache(job.user_id)
+        invalidate_outbound_cache(job.user_id)
         return {"ok": True, "job_id": job.id, "channel": channel}
 
 
@@ -2002,8 +2049,13 @@ def delete_suppression(suppression_id: int, request: Request, _: bool = Depends(
 
 
 @app.get("/api/runs/{run_id}/events")
-def api_run_events(run_id: int, limit: int = 200, _: bool = Depends(_auth)):
+def api_run_events(run_id: int, request: Request, limit: int = 200, _: bool = Depends(_auth)):
+    from src.auth.service import get_current_user_optional
+    user = get_current_user_optional(request)
     with get_session() as session:
+        run = session.get(PipelineRun, run_id)
+        if not run or not _can_read_owned(user, run.user_id):
+            raise HTTPException(404, "Run not found")
         rows = session.scalars(select(PipelineRunEvent).where(PipelineRunEvent.run_id == run_id).order_by(desc(PipelineRunEvent.created_at)).limit(max(1, min(limit, 500)))).all()
         return [{"id": x.id, "phase": x.phase, "status": x.status, "message": x.message, "details": json.loads(x.details_json) if x.details_json else None, "created_at": _aware(x.created_at)} for x in reversed(rows)]
 
@@ -2291,23 +2343,35 @@ def api_download_candidate_cv(request: Request, _: bool = Depends(_auth)):
     )
 
 
+def _candidate_cv_text(uid: int | None, profile: dict | None) -> tuple[str, Path | None]:
+    """Text of the user's own CV: the uploaded/generated PDF if readable, else the stored CV text.
+
+    Never auto-generates a PDF here: analysing a PDF built from the profile would just echo the profile back.
+    """
+    from src.candidate.cv_ml_engine import extract_cv_text
+    from src.candidate.profile_manager import resolve_user_resume_path
+    resume_path = resolve_user_resume_path(user_id=uid, profile=profile, auto_generate=False)
+    stored = (profile or {}).get("resume_text") or ""
+    # Older uploads stored raw PDF/DOCX bytes as "text"; ignore that and re-read the file instead.
+    looks_binary = stored.lstrip().startswith(("%PDF", "PK")) or sum(
+        1 for ch in stored[:2000] if not (ch.isprintable() or ch.isspace())) > 20
+    if stored and not looks_binary:
+        return stored, resume_path
+    text = extract_cv_text(resume_path) if resume_path and resume_path.is_file() else ""
+    return text, resume_path
+
+
 @app.get("/api/candidate/cv/analyze")
 def api_analyze_candidate_cv(request: Request, _: bool = Depends(_auth)):
     """Analyze the candidate's CV using machine learning and NLP feature extraction."""
     from src.auth.service import get_current_user_optional
-    from src.candidate.cv_ml_engine import extract_text_from_pdf, analyze_cv_content
-    from src.candidate.profile_manager import get_active_profile, resolve_user_resume_path
+    from src.candidate.cv_ml_engine import analyze_cv_content
+    from src.candidate.profile_manager import get_active_profile
 
     user = get_current_user_optional(request)
     uid = user.id if user else None
     profile = get_active_profile(user_id=uid)
-
-    resume_path = resolve_user_resume_path(user_id=uid, profile=profile, auto_generate=True)
-    text = ""
-    if resume_path and resume_path.is_file():
-        text = extract_text_from_pdf(resume_path)
-    if not text and profile and profile.get("resume_text"):
-        text = profile["resume_text"]
+    text, resume_path = _candidate_cv_text(uid, profile)
 
     if not text:
         raise HTTPException(404, "No readable CV text found. Please upload or generate a CV in Candidate Profile Studio.")
@@ -2339,11 +2403,14 @@ def api_upload_candidate_cv(req: CvUploadRequest, request: Request, _: bool = De
         except Exception as e:
             raise HTTPException(400, f"Invalid base64 payload: {e}")
         
-        return save_user_uploaded_cv(
-            user_id=uid,
-            file_bytes=file_bytes,
-            original_filename=req.filename,
-        )
+        try:
+            return save_user_uploaded_cv(
+                user_id=uid,
+                file_bytes=file_bytes,
+                original_filename=req.filename or "",
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
 
     if req.resume_text:
         # Save resume text to active profile and auto-generate PDF
@@ -2372,19 +2439,13 @@ def api_generate_candidate_cv(req: Optional[CvUploadRequest] = None, request: Re
 def api_sync_cv_to_profile(profile_id: Optional[int] = None, request: Request = None, _: bool = Depends(_auth)):
     """Synchronize ML-extracted CV features into the candidate profile database."""
     from src.auth.service import get_current_user_optional
-    from src.candidate.cv_ml_engine import extract_text_from_pdf, analyze_cv_content
-    from src.candidate.profile_manager import get_active_profile, update_profile, resolve_user_resume_path
+    from src.candidate.cv_ml_engine import analyze_cv_content
+    from src.candidate.profile_manager import get_active_profile, profile_updates_from_cv, update_profile
 
     user = get_current_user_optional(request) if request else None
     uid = user.id if user else None
     active = get_active_profile(user_id=uid)
-
-    resume_path = resolve_user_resume_path(user_id=uid, profile=active, auto_generate=True)
-    text = ""
-    if resume_path and resume_path.is_file():
-        text = extract_text_from_pdf(resume_path)
-    if not text and active and active.get("resume_text"):
-        text = active["resume_text"]
+    text, _ = _candidate_cv_text(uid, active)
 
     if not text:
         raise HTTPException(404, "No CV text available to analyze. Please upload or generate a CV first.")
@@ -2394,22 +2455,14 @@ def api_sync_cv_to_profile(profile_id: Optional[int] = None, request: Request = 
     if not target_id:
         raise HTTPException(404, "No active profile found to sync with")
 
-    update_data = {
-        "name": analysis.get("name") or active.get("name") or "Candidate",
-        "headline": f"Software Engineer ({', '.join(analysis.get('top_skills', [])[:4])})" if analysis.get("top_skills") else (active.get("headline") or "Software Engineer"),
-        "current_location": analysis.get("location") or active.get("current_location") or "",
-        "experience_years": analysis.get("experience_years", active.get("experience_years", 0)),
-        "degree_level": analysis.get("degree_level", active.get("degree_level", "bachelor")),
-        "core_stack": analysis.get("top_skills", []),
-        "keywords": [s.lower() for s in analysis.get("top_skills", [])],
-        "target_titles": analysis.get("target_roles", []),
-        "resume_text": text[:5000],
-    }
+    update_data = profile_updates_from_cv(analysis, active, overwrite=True)
+    update_data["resume_text"] = text[:20000]
 
     updated = update_profile(target_id, update_data, user_id=uid)
     return {
         "ok": True,
         "message": "Active candidate profile successfully updated from CV analysis! ✓",
+        "updated_fields": sorted(k for k in update_data if k != "resume_text"),
         "profile": updated
     }
 
@@ -2522,8 +2575,6 @@ class LoginRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     id_token: str | None = None
-    email: str | None = None
-    name: str | None = None
 
 
 class CheckoutRequest(BaseModel):
@@ -2814,6 +2865,13 @@ def api_auth_login(request: Request, req: LoginRequest, response: Response):
         }
 
 
+@app.get("/api/auth/google/config")
+def api_auth_google_config():
+    """Public: the OAuth client ID the landing page needs to render Google sign-in."""
+    client_id = (settings.google_client_id or "").strip()
+    return {"enabled": bool(client_id), "client_id": client_id}
+
+
 @app.post("/api/auth/google")
 @limiter.limit("20/minute")
 def api_auth_google(request: Request, req: GoogleAuthRequest, response: Response):
@@ -2833,12 +2891,9 @@ def api_auth_google(request: Request, req: GoogleAuthRequest, response: Response
         full_name = google_data.get("name")
         sub = google_data.get("sub")
         avatar = google_data.get("picture")
-    elif req.email and "@" in req.email:
-        verified_email = req.email.strip().lower()
-        full_name = req.name or verified_email.split("@")[0]
-        sub = f"gmail_{hashlib.md5(verified_email.encode()).hexdigest()[:16]}"
     else:
-        raise HTTPException(400, "Google token or verified email required")
+        # Never accept a bare email address here: it would let anyone log in as any account.
+        raise HTTPException(400, "A Google ID token is required")
 
     with get_session() as session:
         user = session.scalar(select(User).where(User.email == verified_email))
@@ -2966,9 +3021,19 @@ def api_auth_me(request: Request):
         }
 
 
+def _revoke_request_session(request: Request) -> None:
+    """Invalidate the caller's session token server-side, so a copied cookie or Bearer token stops working."""
+    from src.auth.service import revoke_session_token, session_token_from_request
+    try:
+        revoke_session_token(session_token_from_request(request))
+    except Exception as exc:
+        logger.error("Failed to revoke session token on logout: %s", exc)
+
+
 @app.post("/api/auth/logout")
 @app.get("/api/auth/logout")
-def api_auth_logout(response: Response):
+def api_auth_logout(request: Request, response: Response):
+    _revoke_request_session(request)
     response.delete_cookie(key="session_token", path="/")
     response.delete_cookie(key="session_token")
     response.set_cookie(
@@ -2992,8 +3057,9 @@ def api_auth_logout(response: Response):
 
 
 @app.get("/logout")
-def logout_redirect():
+def logout_redirect(request: Request):
     from fastapi.responses import RedirectResponse
+    _revoke_request_session(request)
     resp = RedirectResponse(url="/?logged_out=1", status_code=302)
     resp.delete_cookie(key="session_token", path="/")
     resp.delete_cookie(key="session_token")
@@ -4939,7 +5005,10 @@ def api_candidate_quick_parse(req: CvQuickParseRequest, request: Request):
             content = base64.b64decode(raw_b64)
             filename = (req.filename or "cv.pdf")
             if uid:
-                res = save_user_uploaded_cv(uid, content, filename)
+                try:
+                    res = save_user_uploaded_cv(uid, content, filename)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc))
                 saved_path = res.get("resume_path")
                 extracted_text = res.get("text_length") and res.get("profile", {}).get("resume_text") or ""
                 analysis = res.get("analysis", {})
@@ -4950,18 +5019,16 @@ def api_candidate_quick_parse(req: CvQuickParseRequest, request: Request):
                     "resume_path": saved_path,
                 }
             else:
-                if filename.lower().endswith(".pdf"):
-                    temp_dir = Path("candidate_data/temp_uploads")
-                    temp_dir.mkdir(parents=True, exist_ok=True)
-                    temp_path = temp_dir / f"temp_{int(datetime.now().timestamp())}.pdf"
-                    temp_path.write_bytes(content)
-                    extracted_text = extract_text_from_pdf(temp_path)
-                    try:
-                        temp_path.unlink()
-                    except Exception:
-                        pass
-                else:
-                    extracted_text = content.decode("utf-8", errors="ignore")
+                import tempfile
+                from src.candidate.cv_ml_engine import extract_cv_text
+                suffix = Path(filename).suffix.lower()
+                if suffix in (".pdf", ".docx", ".txt"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        temp_path = Path(tmp) / f"cv{suffix}"
+                        temp_path.write_bytes(content)
+                        extracted_text = extract_cv_text(temp_path)
+        except HTTPException:
+            raise
         except Exception as e:
             logger.warning("Error parsing CV base64 upload: %s", e)
     elif req.raw_text and len(req.raw_text.strip()) > 10:
@@ -6400,10 +6467,23 @@ def api_dynamic_stats(request: Request, _: bool = Depends(_auth)):
 # =========================================================================
 
 def _verify_n8n_secret(request: Request):
-    secret = os.environ.get("N8N_WEBHOOK_SECRET", "n8n-secret-token")
-    auth_header = request.headers.get("X-N8N-Secret") or request.headers.get("Authorization", "").replace("Bearer ", "")
-    if auth_header != secret:
-        raise HTTPException(status_code=401, detail="Invalid N8N Webhook Secret")
+    """Shared-secret check for every n8n webhook route.
+
+    Fails closed: with no N8N_WEBHOOK_SECRET configured the webhooks are disabled. The secret is
+    only read from headers (x-webhook-secret, X-N8N-Secret or Authorization: Bearer), never from
+    the query string, where it would end up in access logs.
+    """
+    expected = (settings.n8n_webhook_secret or "").strip()
+    if not expected:
+        raise HTTPException(status_code=503, detail="n8n webhooks are disabled: N8N_WEBHOOK_SECRET is not configured")
+    auth = request.headers.get("Authorization", "")
+    provided = (
+        request.headers.get("x-webhook-secret")
+        or request.headers.get("X-N8N-Secret")
+        or (auth[7:].strip() if auth.startswith("Bearer ") else "")
+    )
+    if not provided or not secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=401, detail="Invalid n8n webhook secret")
     return True
 
 
@@ -7061,18 +7141,7 @@ def _render_template(default_tab: str = "jobs", user: Any | None = None) -> str:
 # n8n Webhook & Dynamic Stats API
 # ---------------------------------------------------------------------------
 
-import os as _os
-_N8N_WEBHOOK_SECRET = _os.environ.get("N8N_WEBHOOK_SECRET", "")
-
-
-def _verify_n8n_secret(request: Request):
-    """Verify n8n webhook secret from header or query param."""
-    if not _N8N_WEBHOOK_SECRET:
-        return True  # No secret configured — allow all (dev mode)
-    token = request.headers.get("x-webhook-secret") or request.query_params.get("secret")
-    if not token or not secrets.compare_digest(token, _N8N_WEBHOOK_SECRET):
-        raise HTTPException(status_code=403, detail="Invalid webhook secret")
-    return True
+# _verify_n8n_secret is defined once, above the /api/webhooks/n8n routes.
 
 
 @app.get("/api/stats/dynamic")

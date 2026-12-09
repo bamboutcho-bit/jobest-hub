@@ -1,0 +1,5 @@
+# Lint for bugs that crash at runtime: undefined names (e.g. a missing import) and
+# definitions silently overwritten by a second one with the same name.
+# Widen `select` gradually as the codebase is cleaned up.
+[lint]
+select = ["F821", "F822", "F823", "F811"]

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import smtplib
+from typing import Any
 from email.message import EmailMessage
 from email.utils import make_msgid
 from pathlib import Path
@@ -42,20 +43,24 @@ GENERIC_BAD = {
 PERSONAL_DOMAINS = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "proton.me", "protonmail.com", "gmx.com"}
 
 
+_PLACEHOLDER_NAMES = ("candidate", "python ai architect", "ss", "applicant", "unknown")
+
+
 def _clean_sender_name(profile: dict | None = None) -> str:
-    name = (profile.get("name") if profile else None) or (settings.sender_display_name or "").strip()
-    if not name or name.lower() in ("candidate", "python ai architect", "ss", "applicant", "unknown"):
-        try:
-            from src.candidate.profile_manager import get_active_profile
-            p = get_active_profile()
-            name = (p.get("name") or "").strip()
-        except Exception:
-            name = ""
+    """The candidate's own name. Never another user's: no global profile lookup, no hard-coded person.
+
+    The operator's SENDER_DISPLAY_NAME is only used when there is no candidate profile at all.
+    """
+    name = ((profile or {}).get("name") or "").strip()
+    if name.lower() in _PLACEHOLDER_NAMES:
+        name = ""
+    if not name and not profile:
+        name = (getattr(settings, "sender_display_name", "") or "").strip()
     if " - " in name:
         name = name.split(" - ")[0].strip()
     elif " — " in name:
         name = name.split(" — ")[0].strip()
-    return name or getattr(settings, "sender_display_name", "") or "Hamza Oukhouya"
+    return name
 
 
 

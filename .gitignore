@@ -166,3 +166,6 @@ extract.py
 nxt.txt
 tmp/
 temp/
+
+# Local launcher data (start.py): database of your accounts and jobs
+data/

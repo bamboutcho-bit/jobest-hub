@@ -41,7 +41,7 @@
           "parameters": [
             {
               "name": "x-webhook-secret",
-              "value": "n8n-secret-token"
+              "value": "REPLACE_WITH_YOUR_N8N_WEBHOOK_SECRET"
             }
           ]
         },
@@ -98,7 +98,7 @@
           "parameters": [
             {
               "name": "x-webhook-secret",
-              "value": "n8n-secret-token"
+              "value": "REPLACE_WITH_YOUR_N8N_WEBHOOK_SECRET"
             }
           ]
         },
@@ -253,7 +253,7 @@
           "parameters": [
             {
               "name": "x-webhook-secret",
-              "value": "n8n-secret-token"
+              "value": "REPLACE_WITH_YOUR_N8N_WEBHOOK_SECRET"
             },
             {
               "name": "Content-Type",
@@ -284,7 +284,7 @@
           "parameters": [
             {
               "name": "x-webhook-secret",
-              "value": "n8n-secret-token"
+              "value": "REPLACE_WITH_YOUR_N8N_WEBHOOK_SECRET"
             }
           ]
         },
