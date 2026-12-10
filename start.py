@@ -6,15 +6,17 @@ First run:
   2. asks for your email and a password, and writes a .env with fresh random secrets
   3. uses a local SQLite database in data/ (no Postgres, Docker or Redis needed)
 Every run:
-  starts the dashboard on http://127.0.0.1:<port> and opens it in your browser. Ctrl+C stops it.
+  starts the dashboard and the automatic search scheduler on http://127.0.0.1:<port> and opens it in your browser. Ctrl+C stops it.
 
-Safe defaults: applications are only DRAFTED (AUTO_APPLY_MODE=draft); nothing is sent until you
-change that in .env. The app only listens on this computer (127.0.0.1), not on your network.
+  4. installs the browser used to fill in application forms
+Every person then sets everything up inside the app: CV, profile, email for sending, and which
+sites may be applied to automatically. Applications are drafts until they choose otherwise.
+The app only listens on this computer (127.0.0.1), not on your network.
 
 Options:
   --port N          use port N (default 8080, or the next free one)
-  --scheduler       also scan for jobs automatically every few hours while it runs
-  --reset-password  set a new admin password
+  --no-scheduler    don't run automatic searches (they only run for people who switched them on)
+  --reset-password  set a new password for your account
   --no-browser      don't open the browser
 """
 from __future__ import annotations
@@ -109,6 +111,26 @@ def ask_admin() -> tuple[str, str]:
             return email, pw
 
 
+SETUP_VERSION = "2"
+_ALLOW_IN_APP = {"AUTO_APPLY_MODE": "send", "OUTBOUND_SEND_ENABLED": "true", "AUTO_APPLY_WEB_ENABLED": "true"}
+_OLD_DEFAULTS = {"AUTO_APPLY_MODE": "draft", "OUTBOUND_SEND_ENABLED": "false", "AUTO_APPLY_WEB_ENABLED": "false"}
+
+
+def ensure_browser() -> None:
+    """Install the browser used to fill in application forms (once). Without it, those jobs are left to apply by hand."""
+    stamp = VENV / ".browser-installed"
+    if stamp.exists():
+        return
+    say("Installing the browser used to fill in application forms (one time, ~150 MB) ...")
+    try:
+        subprocess.check_call([str(venv_python()), "-m", "playwright", "install", "chromium"])
+        stamp.write_text("chromium", encoding="utf-8")
+        say("Browser installed.")
+    except Exception as exc:
+        say(f"Could not install the browser ({exc}). Everything else works; forms will be left for you to fill in. "
+            "It will be retried next time.")
+
+
 def ensure_env(reset_password: bool) -> None:
     env = read_env()
     DATA.mkdir(exist_ok=True)
@@ -123,18 +145,23 @@ def ensure_env(reset_password: bool) -> None:
             "ADMIN_PASSWORD": pw,
             "DASHBOARD_USERNAME": email,
             "DASHBOARD_PASSWORD": pw,
-            # Safe by default: draft applications, never send until the user opts in.
-            "AUTO_APPLY_MODE": "draft",
-            "AUTO_APPLY_WEB_ENABLED": "false",
-            "OUTBOUND_SEND_ENABLED": "false",
+            # The installation allows sending and form filling; each person decides in the app
+            # (drafts by default, LinkedIn / Indeed / company forms off until they switch them on).
+            **_ALLOW_IN_APP,
             "AI_PROVIDER": "heuristic",
             # Real job descriptions from LinkedIn (slower scans, but jobs can be scored on more than their title)
             "LINKEDIN_FETCH_DESCRIPTION": "true",
         })
-        say(f"Created .env for {email}. Edit it later to add an AI key or email sending.")
-    elif reset_password:
+        say(f"Created your account for {email}. Everything else is set up inside the app.")
+    elif env.get("JOBESTHUB_SETUP_VERSION") != SETUP_VERSION and all(env.get(k) == v for k, v in _OLD_DEFAULTS.items()):
+        # Installed with the earlier launcher, which only allowed drafts: hand the choice to each person in the app
+        updates.update(_ALLOW_IN_APP)
+        say("Updated settings: sending and form filling are now chosen by each person in the app (drafts by default).")
+    if reset_password and env:
         _, pw = ask_admin()
         updates.update({"ADMIN_PASSWORD": pw, "DASHBOARD_PASSWORD": pw})
+    if env.get("JOBESTHUB_SETUP_VERSION") != SETUP_VERSION:
+        updates["JOBESTHUB_SETUP_VERSION"] = SETUP_VERSION
     if len(env.get("AUTH_SECRET_KEY", "")) < 32:
         updates["AUTH_SECRET_KEY"] = secrets.token_urlsafe(48)
     if not env.get("N8N_WEBHOOK_SECRET"):
@@ -166,7 +193,9 @@ def wait_until_up(port: int, proc: subprocess.Popen, timeout: float = 90) -> boo
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start JoBestHub locally.")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--scheduler", action="store_true", help="also scan for jobs every few hours")
+    parser.add_argument("--scheduler", action="store_true", help=argparse.SUPPRESS)  # now the default
+    parser.add_argument("--no-scheduler", action="store_true",
+                        help="don't run automatic searches (they only run for people who switched them on)")
     parser.add_argument("--reset-password", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
@@ -176,6 +205,7 @@ def main() -> None:
                  "Get it from https://www.python.org/downloads/")
     os.chdir(ROOT)  # .env and relative paths are read from the project folder
     ensure_venv()
+    ensure_browser()
     ensure_env(args.reset_password)
 
     port = free_port(args.port)
@@ -187,7 +217,8 @@ def main() -> None:
     if not wait_until_up(port, procs[0]):
         procs[0].terminate()
         sys.exit("The dashboard failed to start; see the messages above.")
-    if args.scheduler:
+    if not args.no_scheduler:
+        # Searches every few hours for people whose profile is complete and who ticked "Run automatically"
         procs.append(subprocess.Popen([py, "scripts/run_pipeline.py", "--loop"], env=child_env))
 
     print()

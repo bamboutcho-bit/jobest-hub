@@ -240,3 +240,117 @@ def test_ranking_uses_each_jobs_owner_not_the_global_profile():
     job = {"title": "Chief Accountant", "raw_description": "IFRS consolidation and payroll", "location": "Casablanca"}
     dev = {"target_titles": ["Python Developer"], "core_stack": ["Python", "Django"], "keywords": ["python"]}
     assert relevance_score(job, ACCOUNTANT_PROFILE) > relevance_score(job, dev)
+
+
+# ---------------------------------------------------------------- one person can't touch another's jobs
+
+def _job_for(uid: int) -> int:
+    from src.storage.models import JobPosting
+    with get_session() as s:
+        j = JobPosting(user_id=uid, title="Private Job", company="PrivateCo", location="Rabat",
+                       dedup_hash=secrets.token_hex(16), source_site="test", job_url="https://example.com/p")
+        s.add(j); s.commit(); return j.id
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("PATCH", "/api/jobs/{id}/stage", {"stage": "applied"}),
+    ("POST", "/api/jobs/{id}/record_application", {"channel": "email"}),
+    ("GET", "/api/jobs/{id}/ml_match", None),
+    ("GET", "/api/jobs/{id}/motivation_letter/preview", None),
+    ("GET", "/api/jobs/{id}/motivation_letter/download", None),
+    ("POST", "/api/actions/resend_application", "job"),
+])
+def test_other_peoples_jobs_are_invisible(method, path, body):
+    from src.storage.models import JobPosting
+    owner, _ = _new_user()
+    _, other = _new_user()
+    job_id = _job_for(owner)
+    if body == "job":
+        body = {"job_id": job_id}
+    r = other.request(method, path.replace("{id}", str(job_id)), json=body)
+    assert r.status_code == 404
+    with get_session() as s:
+        assert s.get(JobPosting, job_id).pipeline_stage.value == "discovered"
+
+
+def test_owner_can_still_update_their_job():
+    owner_id, owner = _new_user()
+    job_id = _job_for(owner_id)
+    assert owner.patch(f"/api/jobs/{job_id}/stage", json={"stage": "applied"}).status_code == 200
+
+
+def test_inbox_check_only_reads_the_callers_mailbox(monkeypatch):
+    from src.inbox import inbox_monitor
+    opened = []
+    monkeypatch.setattr(inbox_monitor, "_fetch_unseen_messages", lambda **kw: opened.append(kw.get("user") or "SERVER") or [])
+    uid, client = _new_user()
+    other_id, _ = _new_user()
+    with get_session() as s:
+        for u, mail in ((uid, "me@example.com"), (other_id, "other@example.com")):
+            st = s.query(UserSetting).filter_by(user_id=u).first() or UserSetting(user_id=u)
+            st.sender_email, st.imap_password = mail, "app-pass"
+            s.add(st)
+        s.commit()
+    assert client.post("/api/actions/check_inbox").status_code == 200
+    assert opened == ["me@example.com"]
+
+
+def test_free_scorer_scores_every_new_job(monkeypatch):
+    from src.ai.service import AIService
+    monkeypatch.setattr(settings, "ai_provider", "heuristic")
+    monkeypatch.setattr(settings, "ai_fallback_providers", "heuristic")
+    assert AIService.uses_paid_or_remote_ai() is False
+    monkeypatch.setattr(settings, "ai_provider", "ollama")
+    assert AIService.uses_paid_or_remote_ai() is True
+
+
+# ---------------------------------------------------------------- each person chooses where forms are filled in
+
+@pytest.mark.parametrize("url,cfg,server,expected", [
+    ("https://boards.greenhouse.io/acme/jobs/1", {}, True, False),                                  # nobody opted in
+    ("https://boards.greenhouse.io/acme/jobs/1", {"auto_apply_web_enabled": True}, True, True),
+    ("https://boards.greenhouse.io/acme/jobs/1", {"auto_apply_web_enabled": True}, False, False),   # installation says no
+    ("https://www.linkedin.com/jobs/view/1", {"auto_apply_web_enabled": True}, True, False),        # company forms != LinkedIn
+    ("https://www.linkedin.com/jobs/view/1", {"auto_apply_linkedin_enabled": True}, True, True),
+    ("https://ma.indeed.com/viewjob?jk=1", {}, True, False),
+    ("https://ma.indeed.com/viewjob?jk=1", {"auto_apply_indeed_enabled": "true"}, True, True),
+])
+def test_browser_applying_needs_the_persons_own_choice(monkeypatch, url, cfg, server, expected):
+    from src.application.auto_apply import browser_apply_allowed
+    monkeypatch.setattr(settings, "auto_apply_web_enabled", server)
+    assert browser_apply_allowed(url, cfg) is expected
+
+
+def test_new_user_has_every_site_switched_off():
+    uid, _ = _new_user()
+    eff = get_user_effective_settings(user_id=uid)
+    assert not eff["auto_apply_web_enabled"] and not eff["auto_apply_linkedin_enabled"] and not eff["auto_apply_indeed_enabled"]
+    assert eff["auto_apply_mode"] in ("draft", "off")
+
+
+def test_company_forms_choice_is_saved_from_setup(monkeypatch):
+    monkeypatch.setattr(settings, "auto_apply_web_enabled", True)
+    uid, client = _new_user()
+    assert client.post("/api/user/quick_onboard", json={"company_forms_enabled": True}).status_code == 200
+    assert client.get("/api/user/setup_status").json()["settings"]["company_forms_enabled"] is True
+    assert get_user_effective_settings(user_id=uid)["auto_apply_web_enabled"] is True
+    client.post("/api/user/quick_onboard", json={"company_forms_enabled": False})
+    assert get_user_effective_settings(user_id=uid)["auto_apply_web_enabled"] is False
+
+
+def test_launcher_upgrades_old_draft_only_installs(tmp_path, monkeypatch):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("jobest_start", "start.py")
+    start = importlib.util.module_from_spec(spec); spec.loader.exec_module(start)
+    monkeypatch.setattr(start, "ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(start, "DATA", tmp_path / "data")
+    # Installed with the earlier launcher: drafts only
+    (tmp_path / ".env").write_text("ADMIN_EMAIL=a@example.com\nAUTO_APPLY_MODE=draft\nOUTBOUND_SEND_ENABLED=false\n"
+                                   "AUTO_APPLY_WEB_ENABLED=false\nAUTH_SECRET_KEY=" + "x" * 40 + "\nN8N_WEBHOOK_SECRET=y\n")
+    start.ensure_env(reset_password=False)
+    env = start.read_env()
+    assert env["AUTO_APPLY_MODE"] == "send" and env["OUTBOUND_SEND_ENABLED"] == "true" and env["JOBESTHUB_SETUP_VERSION"] == "2"
+    # Someone who deliberately chose drafts after that keeps their choice
+    start.set_env_values({"AUTO_APPLY_MODE": "draft"})
+    start.ensure_env(reset_password=False)
+    assert start.read_env()["AUTO_APPLY_MODE"] == "draft"

@@ -512,7 +512,8 @@ def _candidate_application_url(
         except Exception:
             pass
 
-    web_enabled = user_cfg.get("auto_apply_web_enabled") if "auto_apply_web_enabled" in user_cfg else getattr(settings, "auto_apply_web_enabled", True)
+    # LinkedIn / Indeed pages are only used when the server allows browser applying and the person switched that site on
+    web_enabled = bool(getattr(settings, "auto_apply_web_enabled", False))
     linkedin_enabled = user_cfg.get("auto_apply_linkedin_enabled") if "auto_apply_linkedin_enabled" in user_cfg else getattr(settings, "auto_apply_linkedin_enabled", False)
     indeed_enabled = user_cfg.get("auto_apply_indeed_enabled") if "auto_apply_indeed_enabled" in user_cfg else getattr(settings, "auto_apply_indeed_enabled", True)
 
@@ -528,6 +529,30 @@ def _candidate_application_url(
     return None
 
 
+def browser_apply_allowed(url: str, user_cfg: dict) -> bool:
+    """May the browser fill in this application form for this person?
+
+    The installation must allow it (AUTO_APPLY_WEB_ENABLED) and the person must have switched on that kind of site:
+    LinkedIn, Indeed, or company websites. All three are off until they choose them in Settings / setup.
+    """
+    if not _as_bool(getattr(settings, "auto_apply_web_enabled", False)):
+        return False
+    host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
+    if "linkedin.com" in host:
+        return _as_bool(user_cfg.get("auto_apply_linkedin_enabled"))
+    if "indeed." in host:
+        return _as_bool(user_cfg.get("auto_apply_indeed_enabled"))
+    if is_board_url(url):
+        return False
+    return _as_bool(user_cfg.get("auto_apply_web_enabled"))
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def apply_to_job(job_record: dict, session=None, profile: dict | None = None) -> dict:
     uid = job_record.get("user_id")
     u_cfg = {}
@@ -539,7 +564,6 @@ def apply_to_job(job_record: dict, session=None, profile: dict | None = None) ->
             u_cfg = {}
 
     apply_mode = u_cfg.get("auto_apply_mode") or getattr(settings, "auto_apply_mode", "send")
-    web_enabled = u_cfg.get("auto_apply_web_enabled") if "auto_apply_web_enabled" in u_cfg else getattr(settings, "auto_apply_web_enabled", True)
     has_smtp = bool(u_cfg.get("smtp_password") or getattr(settings, "sender_smtp_password", None))
     outbound_send_enabled = u_cfg.get("outbound_send_enabled") if "outbound_send_enabled" in u_cfg else (
         getattr(settings, "outbound_send_enabled", False) or (apply_mode == "send" and has_smtp)
@@ -633,7 +657,7 @@ def apply_to_job(job_record: dict, session=None, profile: dict | None = None) ->
         draft_reason = "SMTP credentials not configured in Settings — application saved as draft ready to send" if not has_smtp else "Auto-apply mode set to draft"
         return {"application_method": "recruiter_email_draft", "application_email": primary_email, "application_url": app_url, "application_status": "draft", "application_error": draft_reason, "resume_attached": resume_attached, "draft_path": draft_path, "applied": False, "thread_subject": subject, "application_body": body, "message_id": None}
 
-    if session is not None and app_url and apply_mode == "send" and web_enabled:
+    if session is not None and app_url and apply_mode == "send" and browser_apply_allowed(app_url, u_cfg):
         body = _application_body(job_record, profile=profile)
         subject = _application_subject(job_record, profile=profile)
         result = apply_via_browser({**job_record, "application_url": app_url, "application_body": body, "application_subject": subject}, session, profile=profile)

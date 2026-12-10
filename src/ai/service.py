@@ -58,6 +58,11 @@ class AIService:
                 order.append(p)
         return order
 
+    @classmethod
+    def uses_paid_or_remote_ai(cls) -> bool:
+        """True when a real AI model (Ollama, Gemini, Claude) is configured; False means only the free built-in scorer runs."""
+        return any(p != "heuristic" and cls._is_configured(p) for p in cls._provider_order())
+
     @staticmethod
     def _is_configured(provider_name: str) -> bool:
         if provider_name == "ollama":

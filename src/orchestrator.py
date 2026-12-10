@@ -865,6 +865,10 @@ def run_pipeline(user_id: int | None = None) -> dict:
             pipe_remaining_quota = max(0, target_limit - user_sent_eval)
 
         eval_run_limit = max(settings.evaluation_backlog_limit_per_run, min(pipe_remaining_quota * 2, 250))
+        from src.ai.service import AIService
+        if not AIService.uses_paid_or_remote_ai():
+            # Only the built-in scorer runs: it is free and fast, so score every new job instead of the top few.
+            eval_run_limit = max(eval_run_limit, 2000)
         selected_jobs = ranked[: max(0, eval_run_limit)]
         deferred = ranked[len(selected_jobs):]
         for job in deferred:
@@ -875,7 +879,7 @@ def run_pipeline(user_id: int | None = None) -> dict:
 
         counts = {k: 0 for k in ("evaluated", "prefilter_skipped", "budget_skipped", "failed", "already_done")}
         _update_run_progress(
-            run_record_id, stage="evaluating", message=f"Evaluating top {len(selected_ids)} of {len(new_ids)} new postings with Ollama…",
+            run_record_id, stage="evaluating", message=f"Scoring {len(selected_ids)} of {len(new_ids)} new postings…",
             progress_percent=0 if selected_ids else 100, raw_scraped=len(raw_jobs),
             scrape_errors=ingestion_stats["scrape_errors"], new_postings=len(new_ids),
             evaluated=0, current_job_index=0, current_job_total=len(selected_ids),

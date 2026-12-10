@@ -6200,7 +6200,7 @@
           document.getElementById('profAutoApplyLinkedin').checked = Boolean(s.auto_apply_linkedin_enabled);
         }
         if (document.getElementById('usAutoApplyIndeed')) {
-          document.getElementById('usAutoApplyIndeed').checked = s.auto_apply_indeed_enabled !== false;
+          document.getElementById('usAutoApplyIndeed').checked = s.auto_apply_indeed_enabled === true;
         }
 
         // Render custom environment variables table
@@ -6452,7 +6452,7 @@
         updateTexts(['indCookiePreview', 'profIndCookiePreview'], ind.cookie_preview || (ind.connected ? '••••••••' : 'None'));
 
         if (ind.auto_apply_enabled !== undefined) {
-          updateChecks(['usAutoApplyIndeed', 'profAutoApplyIndeed'], ind.auto_apply_enabled !== false);
+          updateChecks(['usAutoApplyIndeed', 'profAutoApplyIndeed'], ind.auto_apply_enabled === true);
         }
 
         ['usIndeedCookie', 'profIndeedCookie'].forEach(id => {
@@ -6495,7 +6495,7 @@
         : (isLi ? 'liFeedbackBox' : 'indFeedbackBox');
 
       const cookieVal = (document.getElementById(inputId)?.value || document.getElementById(fallbackInputId)?.value || '').trim();
-      const autoVal = document.getElementById(autoId)?.checked !== false;
+      const autoVal = document.getElementById(autoId)?.checked === true;
       const btn = document.getElementById(btnId);
       const feedback = document.getElementById(feedbackId);
 
@@ -8639,6 +8639,10 @@
       setVal('onbSmtpPort', sett.smtp_port || 587);
       setVal('onbAlertEmail', sett.alert_email || (currentUser && currentUser.email) || '');
       setVal('onbAutoApplyMode', sett.auto_apply_mode || 'draft');
+      const formsBox = document.getElementById('onbCompanyForms');
+      if (formsBox) formsBox.checked = Boolean(sett.company_forms_enabled);
+      const formsBlock = document.getElementById('onbFormsBlock');
+      if (formsBlock) formsBlock.style.display = sett.server_allows_forms === false ? 'none' : '';
       const pass = document.getElementById('onbSmtpPass');
       if (pass) { pass.value = ''; pass.placeholder = sett.has_smtp_password ? '•••••••• saved (leave empty to keep)' : '16-letter app password'; }
       const note = document.getElementById('onbServerModeNote');
@@ -8949,6 +8953,7 @@
         smtp_password: getVal('onbSmtpPass'),
         alert_email: getVal('onbAlertEmail'),
         auto_apply_mode: document.getElementById('onbAutoApplyMode')?.value || 'draft',
+        company_forms_enabled: Boolean(document.getElementById('onbCompanyForms')?.checked),
       };
       const pasted = getVal('onbResumeText');
       if (pasted && !onbState.hasCv) payload.resume_text = pasted;

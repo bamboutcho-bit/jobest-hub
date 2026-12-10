@@ -92,11 +92,27 @@ def _configured_sites(query: dict[str, Any]) -> list[str]:
     return sites
 
 
+def _indeed_country_name(country: str) -> str | None:
+    """The name Indeed/JobSpy uses for a country ("United Kingdom" -> "uk"), or None if it doesn't cover it."""
+    key = re.sub(r"[^a-z]", "", (country or "").lower())
+    key = {"unitedkingdom": "uk", "greatbritain": "uk", "england": "uk", "unitedstates": "usa", "us": "usa",
+           "uae": "unitedarabemirates", "maroc": "morocco", "belgique": "belgium", "suisse": "switzerland",
+           "allemagne": "germany", "espagne": "spain", "italie": "italy", "paysbas": "netherlands"}.get(key, key)
+    try:
+        from jobspy.model import Country
+        valid = {c.name.lower() for c in Country}
+    except Exception:
+        return key or None
+    return key if key in valid else None
+
+
 def _jobspy_country(query: dict[str, Any], sites: list[str]) -> str | None:
     if not any(site in {"indeed", "glassdoor"} for site in sites):
         return None
-    country = str(query.get("country") or "").strip()
-    return country or "USA"
+    raw = str(query.get("country") or "").strip()
+    if not raw:
+        return None if query.get("location") else "USA"
+    return _indeed_country_name(raw)
 
 
 def _safe_scalar(value: Any) -> Any:
@@ -133,6 +149,65 @@ def _run_scrape_with_timeout(kwargs: dict[str, Any], timeout_seconds: float = 45
     return res_box[0] if res_box else pd.DataFrame()
 
 
+# ---- LinkedIn throttling ------------------------------------------------------------------------
+# LinkedIn answers "429 Too Many Requests" when searched too often. Then: one LinkedIn search at a time,
+# and after a 429 LinkedIn is skipped for a while instead of slowing every search down.
+import threading as _threading
+
+_LINKEDIN_LOCK = _threading.Lock()
+_LINKEDIN_PAUSE_SECONDS = 30 * 60
+_linkedin_blocked_until = 0.0
+
+
+class _LinkedIn429Watcher(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        global _linkedin_blocked_until
+        if "429" in record.getMessage():
+            if _linkedin_blocked_until < time.time():
+                logger.warning("LinkedIn is limiting searches (429); skipping LinkedIn for %d minutes.",
+                               _LINKEDIN_PAUSE_SECONDS // 60)
+            _linkedin_blocked_until = time.time() + _LINKEDIN_PAUSE_SECONDS
+
+
+logging.getLogger("JobSpy:LinkedIn").addHandler(_LinkedIn429Watcher())
+
+
+def linkedin_paused() -> bool:
+    return time.time() < _linkedin_blocked_until
+
+
+def _site_deadline(site: str) -> float:
+    if site == "linkedin" and settings.linkedin_fetch_description:
+        return 150.0  # it opens every job page to read the description
+    return 60.0
+
+
+def _scrape_sites_separately(kwargs: dict[str, Any], sites: list[str]) -> tuple[pd.DataFrame, list[str]]:
+    """One JobSpy call per site, each with its own time limit, so a slow or blocked site (usually LinkedIn)
+    can't throw away the jobs the other sites already returned."""
+    frames: list[pd.DataFrame] = []
+    errors: list[str] = []
+    for site in sites:
+        site_kwargs = dict(kwargs, site_name=[site])
+        if site != "google":
+            site_kwargs.pop("google_search_term", None)
+        try:
+            if site == "linkedin":
+                if linkedin_paused():
+                    errors.append("linkedin: paused after 429, retried later")
+                    continue
+                with _LINKEDIN_LOCK:
+                    df = _run_scrape_with_timeout(site_kwargs, timeout_seconds=_site_deadline(site))
+            else:
+                df = _run_scrape_with_timeout(site_kwargs, timeout_seconds=_site_deadline(site))
+            if df is not None and not df.empty:
+                frames.append(df)
+        except Exception as exc:
+            errors.append(f"{site}: {str(exc)[:200]}")
+    frames = [f for f in frames if not f.empty]
+    return (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()), errors
+
+
 def _scrape_one_query(query: dict[str, Any]) -> tuple[pd.DataFrame, bool, str, float]:
     if scrape_jobs is None:
         raise RuntimeError("python-jobspy is not installed. Run: pip install -U python-jobspy")
@@ -142,6 +217,9 @@ def _scrape_one_query(query: dict[str, Any]) -> tuple[pd.DataFrame, bool, str, f
     is_remote = bool(query.get("is_remote"))
     sites = _configured_sites(query)
     country_indeed = _jobspy_country(query, sites)
+    if country_indeed is None and any(s in {"indeed", "glassdoor"} for s in sites):
+        # Unknown country: searching Indeed in the wrong one silently finds nothing
+        sites = [s for s in sites if s not in {"indeed", "glassdoor"}] or sites
     started = time.perf_counter()
     try:
         kwargs: dict[str, Any] = {
@@ -171,26 +249,15 @@ def _scrape_one_query(query: dict[str, Any]) -> tuple[pd.DataFrame, bool, str, f
         if settings.jobspy_delay_seconds > 0:
             time.sleep(settings.jobspy_delay_seconds)
 
-        df = _run_scrape_with_timeout(kwargs, timeout_seconds=45.0)
+        df, errors = _scrape_sites_separately(kwargs, sites)
         duration = round(time.perf_counter() - started, 2)
-        return (df if df is not None else pd.DataFrame()), False, "", duration
+        real_errors = [e for e in errors if "paused after 429" not in e]
+        if real_errors and df.empty:
+            raise RuntimeError("; ".join(real_errors))
+        if errors:
+            logger.info("JobSpy id=%s: kept %d jobs; some sites failed: %s", query.get("id"), len(df.index), "; ".join(errors))
+        return df, False, "", duration
     except Exception as exc:
-        # If google failed (often 429 rate limit when unproxied) and other sites were requested,
-        # retry with remaining sites so linkedin / indeed results aren't dropped.
-        if "google" in sites and len(sites) > 1:
-            fallback_sites = [s for s in sites if s != "google"]
-            logger.info("JobSpy retrying id=%s without 'google' due to: %s", query.get("id"), exc)
-            try:
-                kwargs_retry = dict(kwargs)
-                kwargs_retry["site_name"] = fallback_sites
-                if "google_search_term" in kwargs_retry:
-                    del kwargs_retry["google_search_term"]
-                df = _run_scrape_with_timeout(kwargs_retry, timeout_seconds=30.0)
-                duration = round(time.perf_counter() - started, 2)
-                return (df if df is not None else pd.DataFrame()), False, "", duration
-            except Exception as retry_exc:
-                exc = retry_exc
-
         duration = round(time.perf_counter() - started, 2)
         logger.warning(
             "JobSpy failed id=%s term=%r location=%r sites=%s: %s",

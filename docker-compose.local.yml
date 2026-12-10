@@ -2,8 +2,9 @@
 #   docker compose -f docker-compose.local.yml up -d --build      (or double-click start-docker.bat / ./start-docker.sh)
 #   open http://localhost:8080
 # Secrets are generated on first start and kept in the "jobesthub-data" volume; no .env needed.
-# Optional .env overrides (AI keys, email sending, ADMIN_EMAIL...) are picked up if the file exists.
-# Automatic job scans every few hours:  docker compose -f docker-compose.local.yml --profile scheduler up -d
+# Optional .env overrides (AI keys, ADMIN_EMAIL...) are picked up if the file exists.
+# Each person sets up email sending and automatic applying inside the app (drafts by default).
+# The scheduler runs automatic searches only for people who ticked "Run automatically".
 # The full stack (Postgres, Ollama, browser, n8n) is docker-compose.yml.
 
 x-app: &app
@@ -11,6 +12,8 @@ x-app: &app
   build:
     context: .
     dockerfile: Dockerfile.microservices
+    args:
+      INSTALL_BROWSER: "1"   # browser used to fill in application forms
   restart: unless-stopped
   entrypoint: ["sh", "/app/docker/local-entrypoint.sh"]
   env_file:
@@ -22,10 +25,11 @@ x-app: &app
     DASHBOARD_HOST: 0.0.0.0
     DASHBOARD_PORT: "8080"
     HOST_PORT: ${JOBESTHUB_PORT:-8080}
-    # Safe defaults: draft applications only; override in .env when you are ready to send.
-    AUTO_APPLY_MODE: ${AUTO_APPLY_MODE:-draft}
-    AUTO_APPLY_WEB_ENABLED: ${AUTO_APPLY_WEB_ENABLED:-false}
-    OUTBOUND_SEND_ENABLED: ${OUTBOUND_SEND_ENABLED:-false}
+    # The installation allows sending and form filling; each person chooses in the app
+    # (drafts by default; LinkedIn, Indeed and company forms off until they switch them on).
+    AUTO_APPLY_MODE: ${AUTO_APPLY_MODE:-send}
+    AUTO_APPLY_WEB_ENABLED: ${AUTO_APPLY_WEB_ENABLED:-true}
+    OUTBOUND_SEND_ENABLED: ${OUTBOUND_SEND_ENABLED:-true}
     AI_PROVIDER: ${AI_PROVIDER:-heuristic}
     LINKEDIN_FETCH_DESCRIPTION: ${LINKEDIN_FETCH_DESCRIPTION:-true}
   volumes:
@@ -49,7 +53,6 @@ services:
 
   scheduler:
     <<: *app
-    profiles: ["scheduler"]
     command: ["python", "scripts/run_pipeline.py", "--loop"]
     depends_on:
       jobesthub:

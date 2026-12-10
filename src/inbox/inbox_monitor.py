@@ -261,14 +261,18 @@ def _extract_bounced_recipient(msg: dict, matched_job: JobPosting | None = None)
     return None
 
 
-def check_inbox_once() -> dict:
-    messages = list(_fetch_unseen_messages())
+def check_inbox_once(user_id: int | None = None) -> dict:
+    """Read new replies. With user_id, only that person's own mailbox; otherwise the server mailbox and everyone's."""
+    messages = list(_fetch_unseen_messages()) if user_id is None else []
 
     # Check any user-specific mailboxes configured with IMAP credentials
     try:
         from src.storage.models import UserSetting
         with get_session() as s:
-            user_settings = s.scalars(select(UserSetting).where(UserSetting.imap_password.isnot(None))).all()
+            query = select(UserSetting).where(UserSetting.imap_password.isnot(None))
+            if user_id is not None:
+                query = query.where(UserSetting.user_id == user_id)
+            user_settings = s.scalars(query).all()
             seen_mailboxes = {(settings.imap_host, settings.imap_user)}
             for us in user_settings:
                 user_email = us.sender_email
