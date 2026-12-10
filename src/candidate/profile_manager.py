@@ -505,6 +505,15 @@ COUNTRY_CODE_MAP = {
 }
 
 
+def _country_of(place: str) -> str | None:
+    """The country a city / region / country name is in ("Marseille" -> "France"), if known."""
+    from src.evaluation.match_rules import place_tags
+    for tag in place_tags(place or ""):
+        if tag in COUNTRY_CODE_MAP:
+            return COUNTRY_CODE_MAP[tag][0]
+    return None
+
+
 def generate_search_matrix(profile: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Dynamically construct the JobSpy discovery query matrix for the given profile.
     
@@ -523,8 +532,10 @@ def generate_search_matrix(profile: dict[str, Any] | None = None) -> list[dict[s
     matrix: list[dict[str, Any]] = []
 
     # Country-specific queries
-    country_targets = []
+    country_targets = []  # (location searched, country it is in, id code)
     has_remote = False
+    # Places we can't place on the map (e.g. "Nice") are assumed to be in the person's own country
+    home_country = _country_of(str(profile.get("current_location") or ""))
 
     for loc in locations:
         loc_clean = str(loc).strip().lower()
@@ -533,23 +544,24 @@ def generate_search_matrix(profile: dict[str, Any] | None = None) -> list[dict[s
             continue
         if loc_clean in COUNTRY_CODE_MAP:
             display_name, code = COUNTRY_CODE_MAP[loc_clean]
-            country_targets.append((display_name, code))
+            country_targets.append((display_name, display_name, code))
         else:
-            # Custom country / city
-            country_targets.append((str(loc).strip(), str(loc).strip()[:3].lower()))
+            # A city or region: search there, in the country it belongs to
+            place = str(loc).strip()
+            country_targets.append((place, _country_of(place) or home_country, place[:3].lower()))
 
     # Limit titles per country to keep matrix focused and fast
     top_titles = titles[:3]
 
     for title in top_titles:
-        for display_name, code in country_targets:
+        for display_name, country, code in country_targets:
             slug_title = title.lower().replace(" ", "-")[:18]
             matrix.append({
                 "id": f"{code}-{slug_title}",
                 "term": f"{title}",
                 "google": f"{title} jobs {display_name}",
                 "location": display_name,
-                "country": display_name,
+                "country": country,  # a real country name (Indeed needs it), or None if unknown
                 "is_remote": False,
             })
 
