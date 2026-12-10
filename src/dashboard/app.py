@@ -1991,7 +1991,7 @@ def api_resend_application(request: Request, payload: dict, _: bool = Depends(_a
             "application_subject": job.application_subject,
             "application_email_body": job.application_email_body,
         }
-        res = apply_to_job(job_dict, session=session, profile=active_profile)
+        res = apply_to_job(job_dict, session=session, profile=active_profile, manual=True)
         job.application_method = res.get("application_method")
         job.application_email = res.get("application_email")
         job.application_url = res.get("application_url") or job.application_url
@@ -5886,7 +5886,7 @@ def api_action_apply_pending_matches(request: Request, _: bool = Depends(_auth))
                     JobPosting.pipeline_stage != PipelineStage.APPLIED,
                     or_(
                         JobPosting.application_status.is_(None),
-                        JobPosting.application_status.in_(["not_attempted", "draft", "daily_quota_reached", "manual_non_ats", "manual_portal", "no_application_channel", ""]),
+                        JobPosting.application_status.in_(["not_attempted", "draft", "daily_quota_reached", "manual_non_ats", "manual_portal", "no_application_channel", "held_location", ""]),
                         (JobPosting.application_emails.isnot(None) & (JobPosting.application_emails != "")),
                     ),
                     ~JobPosting.application_status.in_(permanently_blocked_statuses)
@@ -5927,6 +5927,12 @@ def api_action_apply_pending_matches(request: Request, _: bool = Depends(_auth))
                     if consecutive_unactionable >= 100:
                         _apply_status["message"] = f"Checked {i-1} matches without actionable channels. Stopping batch."
                         break
+
+                    # Only jobs in the places the person currently chose (checked again each time)
+                    from src.application.auto_apply import outside_chosen_places
+                    if outside_chosen_places({"id": job.id, "location": job.location, "is_remote": job.is_remote,
+                                              "search_location": job.search_location}, active_profile):
+                        continue
 
                     # Verify that this job aligns with the currently active candidate profile
                     eval_check = evaluate_job_heuristic(job, profile=active_profile)
@@ -6127,7 +6133,7 @@ def api_apply_single_job(job_id: int, request: Request, _: bool = Depends(_auth)
             "application_subject": job.application_subject,
             "application_email_body": job.application_email_body,
         }
-        res = apply_to_job(job_dict, session=session)
+        res = apply_to_job(job_dict, session=session, manual=True)
         job.application_method = res.get("application_method")
         job.application_email = res.get("application_email")
         job.application_url = res.get("application_url") or job.application_url

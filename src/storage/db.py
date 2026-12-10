@@ -94,6 +94,7 @@ def _additive_migrations() -> None:
     inspector = inspect(_engine)
     migrations = {
         "job_postings": {
+            "search_location": "VARCHAR(255)",
             "source_query": "VARCHAR(120)",
             "source_sites": "TEXT",
             "job_url_direct": "TEXT",

@@ -553,7 +553,36 @@ def _as_bool(value) -> bool:
     return bool(value)
 
 
-def apply_to_job(job_record: dict, session=None, profile: dict | None = None) -> dict:
+def job_place_fields(job_record: dict, session=None) -> dict:
+    """Location, remote flag and searched place of a job, from the record or the database."""
+    fields = {k: job_record.get(k) for k in ("location", "is_remote", "search_location")}
+    job_id = job_record.get("id")
+    if job_id and session is not None and any(fields[k] is None for k in fields):
+        try:
+            from src.storage.models import JobPosting
+            row = session.get(JobPosting, job_id)
+            if row is not None:
+                for k in fields:
+                    if fields[k] is None:
+                        fields[k] = getattr(row, k, None)
+        except Exception:
+            pass
+    return fields
+
+
+def outside_chosen_places(job_record: dict, profile: dict | None, session=None) -> str | None:
+    """Why this job is outside the person's chosen countries/cities, or None if it's inside (or no choice)."""
+    from src.evaluation.location_gate import job_in_chosen_places
+    fields = job_place_fields(job_record, session)
+    if fields.get("location") is None and not fields.get("search_location") and fields.get("is_remote") is None:
+        return None  # a record with no place information at all (stored jobs always have one): nothing to check
+    ok, why = job_in_chosen_places(fields, profile)
+    return None if ok else why
+
+
+def apply_to_job(job_record: dict, session=None, profile: dict | None = None, *, manual: bool = False) -> dict:
+    """Apply to one job. Automatic applications (manual=False) are only made to jobs in the places the
+    person currently chose to work; a job the person sends themselves (manual=True) is not restricted."""
     uid = job_record.get("user_id")
     u_cfg = {}
     if uid:
@@ -594,6 +623,15 @@ def apply_to_job(job_record: dict, session=None, profile: dict | None = None) ->
                 "thread_subject": existing_job.thread_subject,
                 "already_applied": True,
             }
+
+    if not manual:
+        why = outside_chosen_places(job_record, profile, session)
+        if why:
+            logger.info("Job %s not applied automatically: %s", job_id, why)
+            return {"application_method": "n/a", "application_email": None,
+                    "application_url": job_record.get("application_url") or job_record.get("job_url"),
+                    "application_status": "held_location", "application_error": why,
+                    "resume_attached": False, "applied": False, "thread_subject": None, "message_id": None}
 
     raw_description = job_record.get("raw_description") or ""
     explicit_emails = _normalize_emails(job_record.get("application_emails"))
