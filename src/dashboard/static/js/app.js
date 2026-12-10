@@ -8848,7 +8848,59 @@
       renderOnbLocations();
     }
     function removeOnbLocation(idx) { onbState.locations.splice(idx, 1); renderOnbLocations(); }
+
+    // Country menu -> that country's main cities as clickable choices ("City, Country")
+    function _onbCountryNames() {
+      const names = new Set(Object.keys(window.JOBESTHUB_CITIES || {}));
+      document.querySelectorAll('#dlCountries option').forEach(o => { if (o.value && o.value !== 'Remote' && !o.value.includes(',')) names.add(o.value); });
+      return [...names].sort((a, b) => a.localeCompare(b));
+    }
+    function _onbFillPlaces() {
+      const sel = document.getElementById('onbCountrySelect');
+      if (sel && sel.options.length <= 1) {
+        _onbCountryNames().forEach(c => sel.appendChild(new Option(c, c)));
+      }
+      // Also offer "City, Country" in the type-ahead lists (setup and Profile)
+      const dl = document.getElementById('dlCountries');
+      if (dl && !dl.dataset.cities) {
+        dl.dataset.cities = '1';
+        Object.entries(window.JOBESTHUB_CITIES || {}).forEach(([country, cities]) => {
+          cities.forEach(city => { const o = document.createElement('option'); o.value = city === country ? city : `${city}, ${country}`; dl.appendChild(o); });
+        });
+      }
+    }
+    function onOnbCountryPicked() {
+      const sel = document.getElementById('onbCountrySelect');
+      const box = document.getElementById('onbCityChoices');
+      if (!sel || !box) return;
+      const country = sel.value;
+      box.innerHTML = '';
+      if (!country) { box.style.display = 'none'; return; }
+      const cities = (window.JOBESTHUB_CITIES || {})[country] || [];
+      const choices = [{ loc: country, label: '📍 ' + country, whole: true }]
+        .concat(cities.filter(c => c !== country).map(c => ({ loc: `${c}, ${country}`, label: c })));
+      choices.forEach(ch => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'onb-pill-btn';
+        b.dataset.loc = ch.loc;
+        b.textContent = ch.label;
+        if (ch.whole) b.title = 'Whole country';
+        b.addEventListener('click', () => toggleOnbLocation(ch.loc));
+        box.appendChild(b);
+      });
+      if (!cities.length) {
+        const hint = document.createElement('span');
+        hint.style.cssText = 'font-size:11px;color:var(--text-muted);align-self:center';
+        hint.textContent = 'Type a city in the box above to add one';
+        box.appendChild(hint);
+      }
+      box.style.display = 'flex';
+      renderOnbLocations();
+    }
+
     function renderOnbLocations() {
+      _onbFillPlaces();
       const list = document.getElementById('onbSelectedLocationsList');
       if (list) list.innerHTML = onbState.locations.map((l, idx) => `
         <span class="pill" style="font-size:11px;background:rgba(255,255,255,0.06);border:1px solid var(--border);display:inline-flex;gap:6px;align-items:center">

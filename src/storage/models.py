@@ -35,6 +35,7 @@ class JobPosting(Base):
     title = Column(String(255), index=True)
     company = Column(String(255), index=True)
     location = Column(String(255))
+    search_location = Column(String(255), nullable=True)  # the place searched when this job was found
     is_remote = Column(Boolean, default=False, nullable=False)
     job_url = Column(Text)
     job_url_direct = Column(Text, nullable=True)

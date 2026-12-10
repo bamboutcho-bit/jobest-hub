@@ -9,7 +9,7 @@ from config.settings import settings
 from src.ai.service import AIQuotaExceeded
 from src.alerting.email_notifier import send_email_alert
 from src.alerting.telegram_bot import send_telegram_alert
-from src.application.auto_apply import apply_to_job
+from src.application.auto_apply import apply_to_job, outside_chosen_places
 from src.dedup.deduplicator import filter_new_postings
 from src.evaluation.claude_client import evaluate_job
 from src.evaluation.prefilter import relevance_score, visa_relocation_prefilter
@@ -48,6 +48,7 @@ def _normalize_raw_job(raw: dict, user_id: int | None = None) -> dict:
         "title": raw.get("title"),
         "company": raw.get("company"),
         "location": str(raw.get("location") or raw.get("_query_location") or "Unknown"),
+        "search_location": (str(raw.get("_query_location") or "")[:255] or None),
         "is_remote": bool(raw.get("is_remote") or raw.get("_forced_remote_flag")),
         "job_url": raw.get("job_url"),
         "application_url": raw.get("_job_url_direct") or raw.get("job_url_direct"),
@@ -590,7 +591,7 @@ def auto_apply_pending_matches(user_id: int | None = None, run_id: int | None = 
             JobPosting.pipeline_stage != PipelineStage.APPLIED,
             or_(
                 JobPosting.application_status.is_(None),
-                JobPosting.application_status.in_(["not_attempted", "draft", "daily_quota_reached", "manual_non_ats", "manual_portal", "no_application_channel", ""]),
+                JobPosting.application_status.in_(["not_attempted", "draft", "daily_quota_reached", "manual_non_ats", "manual_portal", "no_application_channel", "held_location", ""]),
                 (JobPosting.application_emails.isnot(None) & (JobPosting.application_emails != "")),
             ),
             ~JobPosting.application_status.in_(permanently_blocked_statuses),
@@ -613,6 +614,11 @@ def auto_apply_pending_matches(user_id: int | None = None, run_id: int | None = 
             if sent_today >= daily_limit:
                 logger.info("Daily auto-apply limit of %s reached for user %s. Stopping batch.", daily_limit, target_user.email)
                 break
+
+            # Only jobs in the places the person currently chose (checked again each time)
+            if outside_chosen_places({"id": job.id, "location": job.location, "is_remote": job.is_remote,
+                                      "search_location": job.search_location}, active_profile):
+                continue
 
             # Extract application emails from raw_description if not already set
             if not job.application_emails and job.raw_description:
